@@ -620,6 +620,53 @@ class TestCausticPhysics(unittest.TestCase):
         del image, out, rotated, layer, layer_rotated
         free_gpu_memory()
 
+    def test_additive_radial_chromatic_streaks_and_cuda_python_parity(self) -> None:
+        from dataclasses import replace
+        from vintage_lens.optics.caustic_flares import _render_caustic_python
+
+        shape = 256
+        field = _field_for_source(shape, shape, 0.38, math.radians(25.0))
+        cfg_with = get_preset("vintage_caustic_rainbow").ghosts_flares.caustic_flares
+        cfg_without = replace(cfg_with, radial_streaks_intensity=0.0)
+
+        with_cuda = render_caustic_flares(
+            field, shape, shape, cfg_with, sources=field.sources
+        )
+        with_py = _render_caustic_python(
+            field, shape, shape, cfg_with, sources=field.sources
+        )
+        without = render_caustic_flares(
+            field, shape, shape, cfg_without, sources=field.sources
+        )
+        _sync()
+
+        rel_l2 = float(
+            cp.linalg.norm(with_cuda - with_py)
+            / max(float(cp.linalg.norm(with_py)), 1e-12)
+        )
+        self.assertLess(rel_l2, 1e-4, "CUDA and Python caustic paths diverged")
+
+        delta = with_cuda - without
+        self.assertGreaterEqual(float(delta.min()), -1e-6)
+        self.assertGreater(
+            float(delta.sum()),
+            0.05 * float(without.sum()),
+            "radial chromatic streaks did not add meaningful additive energy",
+        )
+        # Verify the additive radial streaks are genuinely chromatic (not grey).
+        delta_np = cp.asnumpy(delta)
+        mask = delta_np.mean(axis=-1) > 0.15 * float(delta_np.mean(axis=-1).max())
+        chroma = np.std(delta_np[mask], axis=-1) / np.maximum(
+            np.mean(delta_np[mask], axis=-1), 1e-6
+        )
+        self.assertGreater(
+            float(np.median(chroma)),
+            0.12,
+            "additive radial streaks are too achromatic/grey",
+        )
+        del with_cuda, with_py, without, delta
+        free_gpu_memory()
+
 
 # ---------------------------------------------------------------------------
 # Real 61 MP caustic runs

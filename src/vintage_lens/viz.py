@@ -422,27 +422,51 @@ def render_light_sources_overlay(
     for index, source in enumerate(light_field.sources):
         x = float(source.x) * scale_x
         y = float(source.y) * scale_y
-        radius = max(6, int(round(float(source.radius_px) * 0.5 * (scale_x + scale_y))))
+        avg_scale = 0.5 * (scale_x + scale_y)
+        radius = max(6, int(round(float(source.radius_px) * avg_scale)))
         radius = min(radius, max(width_px, height_px))
         color = _ring_color(source.color_rgb)
-        # A dark halo keeps the coloured ring legible over any scene content.
-        draw.ellipse(
-            (x - radius - 2, y - radius - 2, x + radius + 2, y + radius + 2),
-            outline=(5, 5, 5),
-            width=3,
-        )
-        draw.ellipse(
-            (x - radius, y - radius, x + radius, y + radius),
-            outline=color,
-            width=2,
-        )
-        draw.line((x - 4, y, x + 4, y), fill=color, width=1)
-        draw.line((x, y - 4, x, y + 4), fill=color, width=1)
+        length_px = float(getattr(source, "length_px", 0.0))
+        if source.kind == "strip_light" and length_px > 2.0 * float(source.radius_px):
+            half_len = 0.5 * length_px * avg_scale
+            half_w = max(5.0, float(source.radius_px) * avg_scale)
+            angle = float(getattr(source, "axis_angle_rad", 0.0))
+            ca, sa = math.cos(angle), math.sin(angle)
+            nx_v, ny_v = -sa, ca
+            corners = [
+                (x + s_l * half_len * ca + s_w * half_w * nx_v,
+                 y + s_l * half_len * sa + s_w * half_w * ny_v)
+                for s_l, s_w in ((-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0))
+            ]
+            draw.polygon(corners, outline=(5, 5, 5), width=4)
+            draw.polygon(corners, outline=color, width=2)
+            draw.line(
+                (x - half_len * ca, y - half_len * sa, x + half_len * ca, y + half_len * sa),
+                fill=color,
+                width=1,
+            )
+            offset_x = max(radius, int(round(abs(half_len * ca) + half_w)))
+        else:
+            # A dark halo keeps the coloured ring legible over any scene content.
+            draw.ellipse(
+                (x - radius - 2, y - radius - 2, x + radius + 2, y + radius + 2),
+                outline=(5, 5, 5),
+                width=3,
+            )
+            draw.ellipse(
+                (x - radius, y - radius, x + radius, y + radius),
+                outline=color,
+                width=2,
+            )
+            offset_x = radius
+        draw.line((x - 5, y, x + 5, y), fill=color, width=2)
+        draw.line((x, y - 5, x, y + 5), fill=color, width=2)
+        flare_val = float(getattr(source, "flare_strength", 0.0))
         label = (
-            f"#{index} flux={float(source.estimated_flux):.3g} "
+            f"#{index} f={flare_val:.2f} flux={float(source.estimated_flux):.3g} "
             f"{source.kind}"
         )
-        text_x = int(min(max(2, x + radius + 5), max(2, width_px - 240)))
+        text_x = int(min(max(2, x + offset_x + 5), max(2, width_px - 260)))
         text_y = int(min(max(2, y - 9), max(2, height_px - 20)))
         _text_with_backdrop(draw, (text_x, text_y), label, font, fill=color)
 
@@ -508,6 +532,9 @@ def _source_summary(source: Any) -> dict[str, Any]:
         "core_3ch_fraction": _json_number(
             getattr(source, "core_3ch_fraction", 0.0)
         ),
+        "aspect_ratio": _json_number(getattr(source, "aspect_ratio", 1.0)),
+        "length_px": _json_number(getattr(source, "length_px", 0.0)),
+        "axis_angle_rad": _json_number(getattr(source, "axis_angle_rad", 0.0)),
     }
 
 

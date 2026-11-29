@@ -341,6 +341,11 @@ def _render_caustic_python(
             cp.float32(1.0)
             - _smoothstep(0.10, 0.30, cp.float32(rho_s))
         )
+        gate_streaks = _smoothstep(
+            config.radial_streaks_min_rho,
+            config.radial_streaks_min_rho + 0.14,
+            cp.float32(rho_s),
+        )
 
         # ---- primary crescent geometry (wavelength independent) ----------
         alpha1 = float(config.primary_center_scale)
@@ -392,7 +397,24 @@ def _render_caustic_python(
             )
             ** 2
         )
-        warm_rim = rim_base * rim_profile / cp.float32(radius1_0)
+        rim_mottle_amp = float(config.primary_rim_mottle)
+        rim_mottle_wave = cp.float32(0.5) + cp.float32(0.5) * (
+            cp.float32(0.45) * cp.cos(cp.float32(9.0) * delta1 + cp.float32(0.5) * cp.sin(cp.float32(4.0) * delta1))
+            + cp.float32(0.35) * cp.cos(cp.float32(17.3) * delta1 - cp.float32(0.9))
+            + cp.float32(0.20) * cp.cos(cp.float32(29.7) * delta1 + cp.float32(1.4))
+        )
+        rim_mottle = (
+            cp.float32(1.0 - rim_mottle_amp)
+            + cp.float32(rim_mottle_amp)
+            * (cp.float32(0.45) + cp.float32(0.55) * rim_mottle_wave)
+        )
+        warm_rim = (
+            cp.float32(0.65)
+            * rim_base
+            * rim_profile
+            * rim_mottle
+            / cp.float32(radius1_0)
+        )
         layer += warm_rim[..., None] * rim_tint[None, None, :]
 
         # ---- outer hoop geometry -------------------------------------
@@ -454,11 +476,65 @@ def _render_caustic_python(
             )
             ** 2
         )
+        shell_inner_fade = _smoothstep(
+            cp.float32(0.08 * shell_radius),
+            cp.float32(0.28 * shell_radius),
+            r_shell,
+        )
         shell_base = (
             cp.float32(config.shell_intensity)
             * cp.float32(shell_radius)
             * angular_shell
+            * shell_inner_fade
             * cp.float32(gate_shell)
+            * source_weight
+        )
+
+        # ---- additive radial chromatic streaks radiating from source ----
+        streak_radius = float(max(1.0e-4, config.radial_streaks_radius_frac))
+        streak_ang_win = _angular_window(
+            delta_shell,
+            config.radial_streaks_span_deg,
+            0.60,
+        )
+        # Organic broad angular cluster envelope so streaks fan out in natural
+        # feathery sprays rather than uniform 360-degree umbrella spokes.
+        streak_cluster = cp.float32(0.35) + cp.float32(0.65) * cp.power(
+            cp.clip(
+                cp.float32(0.5)
+                + cp.float32(0.5)
+                * cp.cos(
+                    cp.float32(2.6) * delta_shell
+                    + cp.float32(0.75) * cp.sin(cp.float32(1.9) * delta_shell)
+                ),
+                cp.float32(0.0),
+                cp.float32(1.0),
+            ),
+            cp.float32(1.4),
+        )
+        streak_rn_geom = r_shell / cp.float32(streak_radius)
+        streak_inner_fade = _smoothstep(
+            cp.float32(0.10), cp.float32(0.32), streak_rn_geom
+        )
+        streak_decay_long = cp.exp(-cp.float32(1.35) * streak_rn_geom) * (
+            cp.float32(1.0)
+            - _smoothstep(cp.float32(0.72), cp.float32(1.18), streak_rn_geom)
+        )
+        streak_decay_short = cp.exp(-cp.float32(3.80) * streak_rn_geom)
+        streak_env = (
+            streak_inner_fade
+            * streak_cluster
+            * (
+                streak_ang_win * streak_decay_long
+                + cp.float32(0.14)
+                * (cp.float32(1.0) - streak_ang_win)
+                * streak_decay_short
+            )
+        )
+        streaks_base = (
+            cp.float32(config.radial_streaks_intensity)
+            * streak_env
+            * cp.float32(gate_streaks)
             * source_weight
         )
 
@@ -574,10 +650,22 @@ def _render_caustic_python(
                 )
                 ** 2
             )
+            rim_mottle_l_wave = cp.float32(0.5) + cp.float32(0.5) * (
+                cp.float32(0.55)
+                * cp.cos(cp.float32(9.0) * delta1 + cp.float32(1.4 * disp))
+                + cp.float32(0.45)
+                * cp.cos(cp.float32(17.3) * delta1 - cp.float32(0.9) + cp.float32(2.1 * disp))
+            )
+            rim_mottle_l = (
+                cp.float32(1.0 - rim_mottle_amp)
+                + cp.float32(rim_mottle_amp)
+                * (cp.float32(0.35) + cp.float32(0.65) * rim_mottle_l_wave)
+            )
             rim_chroma = (
-                cp.float32(0.22)
+                cp.float32(0.55)
                 * rim_base
                 * rim_profile_l
+                * rim_mottle_l
                 / cp.float32(radius1_0)
             )
 
@@ -750,7 +838,86 @@ def _render_caustic_python(
                 * orb_gate
             )
 
-            field = primary + outer + shell + curtain + orb
+            # Additive radial chromatic streaks radiating from source --------
+            # Strong angular + radial spectral phase dispersion ensures every
+            # feathery streak separates into vivid rainbow colors rather than
+            # averaging to achromatic white spokes.
+            disp_s = config.radial_streaks_dispersion * disp
+            theta_s = delta_shell + cp.float32(0.08 * disp_s) * cp.sin(
+                cp.float32(2.0) * delta_shell
+            )
+            k_ang = cp.float32(config.radial_streaks_density)
+            a1 = cp.cos(
+                k_ang * theta_s
+                + cp.float32(2.35 * disp_s)
+                + cp.float32(0.40) * cp.sin(cp.float32(3.0) * theta_s)
+            )
+            a2 = cp.cos(
+                cp.float32(1.618) * k_ang * theta_s
+                + cp.float32(3.40 * disp_s + 1.15)
+                + cp.float32(0.30) * cp.sin(cp.float32(5.0) * theta_s)
+            )
+            a3 = cp.cos(
+                cp.float32(2.732) * k_ang * theta_s
+                + cp.float32(4.60 * disp_s - 0.75)
+            )
+            a4 = cp.cos(
+                cp.float32(4.170) * k_ang * theta_s
+                - cp.float32(3.10 * disp_s)
+                + cp.float32(2.10)
+            )
+            ray_raw = (
+                cp.float32(0.34) * a1
+                + cp.float32(0.28) * a2
+                + cp.float32(0.22) * a3
+                + cp.float32(0.16) * a4
+            )
+            ray_ridge = cp.power(
+                cp.clip(
+                    cp.float32(0.5) + cp.float32(0.5) * ray_raw,
+                    cp.float32(0.0),
+                    cp.float32(1.0),
+                ),
+                cp.float32(2.4),
+            )
+            r_n_disp = r_shell / cp.float32(
+                max(1.0e-4, streak_radius * math.exp(0.52 * disp_s))
+            )
+            p1 = cp.cos(
+                cp.float32(13.0) * r_n_disp
+                + cp.float32(2.6) * cp.sin(cp.float32(5.0) * theta_s)
+                + cp.float32(2.8 * disp_s)
+            )
+            p2 = cp.cos(
+                cp.float32(22.5) * r_n_disp
+                - cp.float32(2.2) * cp.cos(cp.float32(8.0) * theta_s)
+                + cp.float32(3.9 * disp_s + 0.7)
+            )
+            p3 = cp.cos(
+                cp.float32(36.0) * r_n_disp
+                + cp.float32(3.4) * cp.sin(cp.float32(13.0) * theta_s)
+                + cp.float32(5.1 * disp_s + 1.9)
+            )
+            dapple = cp.clip(
+                cp.float32(0.5)
+                + cp.float32(0.5)
+                * (
+                    cp.float32(0.46) * p1
+                    + cp.float32(0.34) * p2
+                    + cp.float32(0.20) * p3
+                ),
+                cp.float32(0.0),
+                cp.float32(1.0),
+            )
+            seg = cp.float32(1.0 - config.radial_streaks_breakup) + cp.float32(
+                config.radial_streaks_breakup
+            ) * (
+                cp.float32(0.05)
+                + cp.float32(0.95) * cp.power(dapple, cp.float32(2.3))
+            )
+            radial_streaks = streaks_base * ray_ridge * seg
+
+            field = primary + outer + shell + curtain + orb + radial_streaks
             layer += field[..., None] * rgb_weight[None, None, :]
 
     cp.nan_to_num(layer, copy=False, nan=0.0, posinf=0.0, neginf=0.0)
@@ -827,25 +994,39 @@ _PARAM_NAMES = (
     "barrel_veil_tint_r",
     "barrel_veil_tint_g",
     "barrel_veil_tint_b",
+    "primary_rim_mottle",
+    "radial_streaks_intensity",
+    "radial_streaks_radius_frac",
+    "radial_streaks_span_deg",
+    "radial_streaks_density",
+    "radial_streaks_dispersion",
+    "radial_streaks_breakup",
+    "radial_streaks_min_rho",
 )
 
 _PARAM_INDEX = {name: index for index, name in enumerate(_PARAM_NAMES)}
 
 
 def _params_vector(config: CausticFlareConfig) -> np.ndarray:
-    values: list[float] = []
-    for name in _PARAM_NAMES[:-6]:
-        if name.startswith("primary_striation_freqs_"):
-            index = int(name.rsplit("_", 1)[-1])
-            values.append(float(config.primary_striation_freqs[index]))
-        else:
-            values.append(float(getattr(config, name)))
     orb = np.asarray(config.axial_orb_tint_rgb, dtype=np.float64)
     orb = orb / max(float(orb.mean()), 1.0e-6)
     veil = np.asarray(config.barrel_veil_tint_rgb, dtype=np.float64)
     veil = veil / max(float(veil.mean()), 1.0e-6)
-    values.extend(float(v) for v in orb)
-    values.extend(float(v) for v in veil)
+    special = {
+        "primary_striation_freqs_0": float(config.primary_striation_freqs[0]),
+        "primary_striation_freqs_1": float(config.primary_striation_freqs[1]),
+        "primary_striation_freqs_2": float(config.primary_striation_freqs[2]),
+        "axial_orb_tint_r": float(orb[0]),
+        "axial_orb_tint_g": float(orb[1]),
+        "axial_orb_tint_b": float(orb[2]),
+        "barrel_veil_tint_r": float(veil[0]),
+        "barrel_veil_tint_g": float(veil[1]),
+        "barrel_veil_tint_b": float(veil[2]),
+    }
+    values = [
+        special[name] if name in special else float(getattr(config, name))
+        for name in _PARAM_NAMES
+    ]
     return np.asarray(values, dtype=np.float32)
 
 
@@ -916,6 +1097,14 @@ _CUDA_SOURCE = r"""
 #define P_VEIL_TINT_R 63
 #define P_VEIL_TINT_G 64
 #define P_VEIL_TINT_B 65
+#define P_PRIMARY_RIM_MOTTLE 66
+#define P_STREAKS_INTENSITY 67
+#define P_STREAKS_RADIUS 68
+#define P_STREAKS_SPAN 69
+#define P_STREAKS_DENSITY 70
+#define P_STREAKS_DISP 71
+#define P_STREAKS_BREAKUP 72
+#define P_STREAKS_MIN_RHO 73
 
 __device__ __forceinline__ float cf_clamp(float x, float lo, float hi) {
     return x < lo ? lo : (x > hi ? hi : x);
@@ -1007,6 +1196,9 @@ extern "C" __global__ void caustic_flare_kernel(
             params[P_VEIL_MIN_RHO], params[P_VEIL_MIN_RHO] + 0.12f, rho_s
         );
         float gate_axial = 1.0f - cf_smoothstep(0.10f, 0.30f, rho_s);
+        float gate_streaks = cf_smoothstep(
+            params[P_STREAKS_MIN_RHO], params[P_STREAKS_MIN_RHO] + 0.14f, rho_s
+        );
 
         // Primary crescent geometry.
         float alpha1 = params[P_PRIMARY_CENTER];
@@ -1036,7 +1228,15 @@ extern "C" __global__ void caustic_flare_kernel(
         float rim_profile = expf(
             -0.5f * powf((r1 - radius1_0) / rim_width1, 2.0f)
         );
-        float warm_rim = rim_base * rim_profile / radius1_0;
+        float rim_mottle_amp = params[P_PRIMARY_RIM_MOTTLE];
+        float rim_mottle_wave = 0.5f + 0.5f * (
+            0.45f * cosf(9.0f * delta1 + 0.5f * sinf(4.0f * delta1))
+            + 0.35f * cosf(17.3f * delta1 - 0.9f)
+            + 0.20f * cosf(29.7f * delta1 + 1.4f)
+        );
+        float rim_mottle = (1.0f - rim_mottle_amp)
+            + rim_mottle_amp * (0.45f + 0.55f * rim_mottle_wave);
+        float warm_rim = 0.65f * rim_base * rim_profile * rim_mottle / radius1_0;
         out0 += warm_rim * 1.04f;
         out1 += warm_rim * 1.00f;
         out2 += warm_rim * 0.90f;
@@ -1070,8 +1270,39 @@ extern "C" __global__ void caustic_flare_kernel(
             delta_shell, params[P_SHELL_SPAN], 0.55f
         );
         float shell_radius = fmaxf(params[P_SHELL_RADIUS] * rho_s, 1.0e-5f);
+        float shell_inner_fade = cf_smoothstep(
+            0.08f * shell_radius, 0.28f * shell_radius, r_shell
+        );
         float shell_base = params[P_SHELL_INTENSITY] * shell_radius
-            * angular_shell * gate_shell * strength;
+            * angular_shell * shell_inner_fade * gate_shell * strength;
+
+        // Additive radial chromatic streaks radiating outward from source.
+        float streak_radius = fmaxf(params[P_STREAKS_RADIUS], 1.0e-4f);
+        float streak_ang_win = cf_angular_window(
+            delta_shell, params[P_STREAKS_SPAN], 0.60f
+        );
+        float streak_cluster = 0.35f + 0.65f * powf(
+            cf_clamp(
+                0.5f + 0.5f * cosf(
+                    2.6f * delta_shell + 0.75f * sinf(1.9f * delta_shell)
+                ),
+                0.0f,
+                1.0f
+            ),
+            1.4f
+        );
+        float streak_rn_geom = r_shell / streak_radius;
+        float streak_inner_fade = cf_smoothstep(0.10f, 0.32f, streak_rn_geom);
+        float streak_decay_long = expf(-1.35f * streak_rn_geom) * (
+            1.0f - cf_smoothstep(0.72f, 1.18f, streak_rn_geom)
+        );
+        float streak_decay_short = expf(-3.80f * streak_rn_geom);
+        float streak_env = streak_inner_fade * streak_cluster * (
+            streak_ang_win * streak_decay_long
+            + 0.14f * (1.0f - streak_ang_win) * streak_decay_short
+        );
+        float streaks_base = params[P_STREAKS_INTENSITY] * streak_env
+            * gate_streaks * strength;
 
         // Broad soft fanning prismatic light ribbons.
         float theta_c = cf_wrap_angle(
@@ -1156,7 +1387,14 @@ extern "C" __global__ void caustic_flare_kernel(
             float rim_profile_l = expf(
                 -0.5f * powf((r1 - rim_radius) / rim_width1, 2.0f)
             );
-            float rim_chroma = 0.22f * rim_base * rim_profile_l / radius1_0;
+            float rim_mottle_l_wave = 0.5f + 0.5f * (
+                0.55f * cosf(9.0f * delta1 + 1.4f * disp)
+                + 0.45f * cosf(17.3f * delta1 - 0.9f + 2.1f * disp)
+            );
+            float rim_mottle_l = (1.0f - rim_mottle_amp)
+                + rim_mottle_amp * (0.35f + 0.65f * rim_mottle_l_wave);
+            float rim_chroma = 0.55f * rim_base * rim_profile_l
+                * rim_mottle_l / radius1_0;
 
             // Feathered dappled rainbow caustic interior.
             float interior_radius = radius1_0
@@ -1265,7 +1503,51 @@ extern "C" __global__ void caustic_flare_kernel(
                 -0.5f * powf(r_orb / orb_radius, 2.0f)
             ) * orb_gate;
 
-            float field = primary + outer + shell + curtain + orb;
+            // Additive radial chromatic streaks radiating from source.
+            float disp_s = params[P_STREAKS_DISP] * disp;
+            float theta_s = delta_shell + 0.08f * disp_s * sinf(2.0f * delta_shell);
+            float k_ang = params[P_STREAKS_DENSITY];
+            float a1 = cosf(
+                k_ang * theta_s + 2.35f * disp_s + 0.40f * sinf(3.0f * theta_s)
+            );
+            float a2 = cosf(
+                1.618f * k_ang * theta_s + 3.40f * disp_s + 1.15f
+                + 0.30f * sinf(5.0f * theta_s)
+            );
+            float a3 = cosf(
+                2.732f * k_ang * theta_s + 4.60f * disp_s - 0.75f
+            );
+            float a4 = cosf(
+                4.170f * k_ang * theta_s - 3.10f * disp_s + 2.10f
+            );
+            float ray_raw = 0.34f * a1 + 0.28f * a2 + 0.22f * a3 + 0.16f * a4;
+            float ray_ridge = powf(
+                cf_clamp(0.5f + 0.5f * ray_raw, 0.0f, 1.0f), 2.4f
+            );
+            float r_n_disp = r_shell
+                / fmaxf(streak_radius * expf(0.52f * disp_s), 1.0e-4f);
+            float p1 = cosf(
+                13.0f * r_n_disp + 2.6f * sinf(5.0f * theta_s) + 2.8f * disp_s
+            );
+            float p2 = cosf(
+                22.5f * r_n_disp - 2.2f * cosf(8.0f * theta_s)
+                + 3.9f * disp_s + 0.7f
+            );
+            float p3 = cosf(
+                36.0f * r_n_disp + 3.4f * sinf(13.0f * theta_s)
+                + 5.1f * disp_s + 1.9f
+            );
+            float dapple = cf_clamp(
+                0.5f + 0.5f * (0.46f * p1 + 0.34f * p2 + 0.20f * p3),
+                0.0f,
+                1.0f
+            );
+            float breakup = params[P_STREAKS_BREAKUP];
+            float seg = (1.0f - breakup)
+                + breakup * (0.05f + 0.95f * powf(dapple, 2.3f));
+            float radial_streaks = streaks_base * ray_ridge * seg;
+
+            float field = primary + outer + shell + curtain + orb + radial_streaks;
             out0 += field * w0;
             out1 += field * w1;
             out2 += field * w2;

@@ -289,15 +289,18 @@ def build_sa_halo_kernel(
     prominence = float(min(max(ring_prominence, 0.0), 1.0))
     for scale in scales:
         radius = max(1.0, float(radius_px) * scale)
-        core_sigma = max(0.55, 0.075 * radius)
-        bell_sigma = max(0.85, 0.34 * radius)
+        core_sigma = max(0.55, 0.045 * radius)
+        bell_scale = max(0.85, 0.24 * radius)
         ring_radius = max(0.85, 0.85 * radius)
         ring_sigma = max(0.55, 0.11 * radius)
-        core = cp.exp(-0.5 * (r / core_sigma) ** 2)
-        bell = cp.exp(-0.5 * (r / bell_sigma) ** 2)
-        ring = cp.exp(-0.5 * ((r - ring_radius) / ring_sigma) ** 2)
-        ring_weight = prominence
-        kernel = (1.0 - ring_weight) * (0.70 * core + 0.30 * bell)
+        # Normalise each component to unit energy before mixing so the sharp
+        # central core retains real weight and decays rapidly around the pixel
+        # rather than being overwhelmed by the wider ring/bell area.
+        core = _normalise_kernel(cp.exp(-0.5 * (r / core_sigma) ** 2))
+        bell = _normalise_kernel(cp.power(1.0 + (r / bell_scale) ** 2, -1.85))
+        ring = _normalise_kernel(cp.exp(-0.5 * ((r - ring_radius) / ring_sigma) ** 2))
+        ring_weight = 0.35 * prominence
+        kernel = (1.0 - ring_weight) * (0.58 * core + 0.42 * bell)
         kernel += ring_weight * ring
         kernels.append(_normalise_kernel(kernel))
     return kernels

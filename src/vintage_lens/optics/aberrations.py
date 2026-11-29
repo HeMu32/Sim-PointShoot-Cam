@@ -222,7 +222,15 @@ def _make_kernel(
     half_diagonal_px: float,
     config: AberrationConfig,
 ) -> np.ndarray:
-    """Create one normalised canonical PSF slice on a ``(2R+1)^2`` grid."""
+    """Create one normalised canonical PSF slice on a ``(2R+1)^2`` grid.
+
+    Every optical sub-component (sharp central core, rapid-decaying anisotropic
+    astigmatism/field-curvature skirt, radial coma fan, and oblique spherical
+    aberration rim) is normalised to unit integral *before* mixing so wide-area
+    components cannot steal excessive energy from the central pixel.  This
+    preserves crisp edge acuity while introducing authentic low-contrast glow
+    and off-axis vintage lens character.
+    """
 
     k = 2 * int(radius) + 1
     center = int(radius)
@@ -234,65 +242,83 @@ def _make_kernel(
         kernel[center, center] = 1.0
         return kernel.astype(np.float32)
 
+    def _unit(arr: np.ndarray) -> np.ndarray:
+        arr = np.maximum(np.nan_to_num(arr, nan=0.0, posinf=0.0, neginf=0.0), 0.0)
+        s = float(arr.sum())
+        if not np.isfinite(s) or s <= 1e-12:
+            out = np.zeros_like(arr)
+            out[center, center] = 1.0
+            return out
+        return arr / s
+
     r0 = float(max(half_diagonal_px, 1e-6))
-    rho2 = float(rho) * float(rho)
-    sigma_u = max(
-        0.34,
-        (float(config.field_curvature_strength) + float(config.astigmatism_radial))
-        * r0
-        * rho2,
-    )
-    sigma_v = max(
-        0.34,
-        (float(config.field_curvature_strength) + float(config.astigmatism_tangential))
-        * r0
-        * rho2,
-    )
-
-    # Anisotropic focal ellipse.  The minimum sigma keeps the centre of the
-    # lens sharp while allowing the outer field to become strongly blurred.
-    base = np.exp(
-        -0.5 * ((u / sigma_u) ** 2 + (v / sigma_v) ** 2)
-    )
-
+    rho_f = float(rho)
+    rho2 = rho_f * rho_f
+    fc = max(0.0, float(config.field_curvature_strength))
+    ar = max(0.0, float(config.astigmatism_radial))
+    at = max(0.0, float(config.astigmatism_tangential))
     coma = float(config.coma_strength)
-    coma_length = abs(coma) * r0 * float(rho)
-    if coma_length > 0.25:
+    ring_cfg = max(0.0, float(config.oblique_sa_ring))
+
+    # 1. Sharp central core: stays tightly concentrated around the pixel center
+    #    so basic image acuity is preserved across the frame.
+    sigma_core = 0.30 + 0.32 * rho2
+    core = _unit(np.exp(-0.5 * (u * u + v * v) / (sigma_core * sigma_core)))
+
+    # 2. Rapid-decaying anisotropic astigmatism / field-curvature skirt:
+    #    a steep power-law (Lorentzian-like) profile peaks sharply near the
+    #    center and decays rapidly rather than forming a flat defocus pillow.
+    sigma_u = max(0.45, (fc + ar) * r0 * rho2)
+    sigma_v = max(0.45, (fc + at) * r0 * rho2)
+    q2 = (u / sigma_u) ** 2 + (v / sigma_v) ** 2
+    skirt = _unit(np.power(1.0 + q2, -2.2))
+
+    # Explicit energy fractions (calibrated to preserve >= 55% central core
+    # energy at mid-field and crisp acuity across the frame).
+    blur_scale = fc + 0.5 * (ar + at)
+    w_skirt = min(0.32, blur_scale * 70.0 * rho2)
+
+    # 3. Radial coma fan (unit-normalised, modest explicit energy share).
+    coma_length = abs(coma) * r0 * rho_f
+    w_coma = 0.0
+    tail = np.zeros((k, k), dtype=np.float64)
+    if coma_length > 0.25 and abs(coma) > 1e-8:
         sign = 1.0 if coma >= 0.0 else -1.0
         tail_u = sign * u
         forward = np.maximum(tail_u, 0.0)
         fan = math.radians(max(1.0, float(config.coma_fan_angle_deg)))
-        width = max(0.55, 0.16 * coma_length + 0.55) + forward * math.tan(
-            0.5 * fan
-        )
-        tail = np.exp(-forward / (0.45 * coma_length + 0.65))
-        tail *= np.exp(-0.5 * (v / np.maximum(width, 0.55)) ** 2)
-        tail *= (tail_u > 0.0).astype(np.float64)
-        # The sharp focal head is preserved while the tail creates a genuine
-        # teardrop / fan asymmetry along the radial axis.
-        head_weight = 0.62
-        tail_weight = 0.38
-        kernel = head_weight * base + tail_weight * tail
-    else:
-        kernel = base
+        width = max(0.50, 0.14 * coma_length + 0.45) + forward * math.tan(0.5 * fan)
+        raw_tail = np.exp(-forward / (0.42 * coma_length + 0.55))
+        raw_tail *= np.exp(-0.5 * (v / np.maximum(width, 0.50)) ** 2)
+        raw_tail *= (tail_u > 0.0).astype(np.float64)
+        if float(raw_tail.sum()) > 1e-12:
+            tail = _unit(raw_tail)
+            w_coma = min(0.14, abs(coma) * 38.0 * rho_f)
 
-    ring_weight = float(config.oblique_sa_ring) * min(1.0, rho2)
-    if ring_weight > 1e-6:
-        ring_radius = max(1.0, 0.82 * float(radius))
+    # 4. Oblique spherical-aberration bright rim (unit-normalised so its large
+    #    circumference cannot steal disproportionate energy from the core).
+    w_ring = 0.0
+    ring = np.zeros((k, k), dtype=np.float64)
+    if ring_cfg > 1e-6:
+        ring_radius = max(1.2, 0.78 * float(radius))
         ring_sigma = max(0.55, 0.12 * float(radius))
         rr = np.hypot(u, v)
-        ring = np.exp(-0.5 * ((rr - ring_radius) / ring_sigma) ** 2)
-        kernel = kernel + ring_weight * ring
+        raw_ring = np.exp(-0.5 * ((rr - ring_radius) / ring_sigma) ** 2)
+        if float(raw_ring.sum()) > 1e-12:
+            ring = _unit(raw_ring)
+            w_ring = min(0.08, 0.14 * ring_cfg * rho2)
 
-    kernel = np.nan_to_num(kernel, nan=0.0, posinf=0.0, neginf=0.0)
-    kernel = np.maximum(kernel, 0.0)
-    total = float(kernel.sum())
-    if not np.isfinite(total) or total <= 0.0:
-        kernel[:] = 0.0
-        kernel[center, center] = 1.0
-    else:
-        kernel /= total
-    return kernel.astype(np.float32)
+    w_off = w_skirt + w_coma + w_ring
+    if w_off > 0.48:
+        scale_off = 0.48 / w_off
+        w_skirt *= scale_off
+        w_coma *= scale_off
+        w_ring *= scale_off
+        w_off = 0.48
+    w_core = 1.0 - w_off
+
+    kernel = w_core * core + w_skirt * skirt + w_coma * tail + w_ring * ring
+    return _unit(kernel).astype(np.float32)
 
 
 def build_psf_lut_full(

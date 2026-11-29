@@ -420,8 +420,36 @@ class TestLightSourceSynthetic(unittest.TestCase):
         )
         self.assertEqual(len(field.sources), 1)
         source = field.sources[0]
+        self.assertEqual(source.kind, "strip_light")
+        self.assertGreaterEqual(source.aspect_ratio, 2.5)
+        self.assertGreater(source.length_px, 120.0)
         self.assertLessEqual(abs(source.x - 256.0), 8.0)
         self.assertLessEqual(abs(source.y - 256.0), 8.0)
+
+    def test_long_diagonal_strip_light_not_fragmented(self) -> None:
+        height = width = 512
+        yy, xx = np.mgrid[0:height, 0:width].astype(np.float32)
+        rgb_wb = np.full((height, width, 3), 0.08, dtype=np.float32)
+        angle = np.deg2rad(30.0)
+        dx = xx - 256.0
+        dy = yy - 256.0
+        along = dx * np.cos(angle) + dy * np.sin(angle)
+        across = -dx * np.sin(angle) + dy * np.cos(angle)
+        strip = (np.abs(along) <= 150.0) & (np.abs(across) <= 10.0)
+        rgb_wb[strip] = 3.2
+        clip = _clip_from_wb(rgb_wb)
+        field = DefaultLightSourceEstimator(ds_scale=8).estimate(
+            cp.asarray(rgb_wb), cp.asarray(clip), self.meta
+        )
+        self.assertEqual(len(field.sources), 1)
+        source = field.sources[0]
+        self.assertEqual(source.kind, "strip_light")
+        self.assertGreaterEqual(source.aspect_ratio, 5.0)
+        self.assertGreater(source.length_px, 240.0)
+        angle_err = abs(
+            ((source.axis_angle_rad - angle + 0.5 * np.pi) % np.pi) - 0.5 * np.pi
+        )
+        self.assertLess(angle_err, np.deg2rad(8.0))
 
     def test_two_separated_lamps_are_not_merged(self) -> None:
         height = width = 512

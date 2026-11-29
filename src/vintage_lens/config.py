@@ -425,6 +425,16 @@ class CausticFlareConfig(_ConfigBase):
     primary_striation_freqs: tuple[float, float, float] = (6.0, 11.0, 17.0)
     primary_striation_phase_dispersion: float = 1.4
     primary_striation_radial_freq: float = 3.0
+    primary_rim_mottle: float = 0.28
+
+    # -- Additive radial chromatic streaks radiating outward from source -----
+    radial_streaks_intensity: float = 0.34
+    radial_streaks_radius_frac: float = 0.74
+    radial_streaks_span_deg: float = 220.0
+    radial_streaks_density: float = 13.0
+    radial_streaks_dispersion: float = 0.85
+    radial_streaks_breakup: float = 0.74
+    radial_streaks_min_rho: float = 0.12
 
     # -- Zone 2: gossamer partial outer rainbow arc --------------------------
     outer_hoop_intensity: float = 0.040
@@ -500,6 +510,14 @@ class CausticFlareConfig(_ConfigBase):
             "primary_striation_strength",
             "primary_striation_phase_dispersion",
             "primary_striation_radial_freq",
+            "primary_rim_mottle",
+            "radial_streaks_intensity",
+            "radial_streaks_radius_frac",
+            "radial_streaks_span_deg",
+            "radial_streaks_density",
+            "radial_streaks_dispersion",
+            "radial_streaks_breakup",
+            "radial_streaks_min_rho",
             "outer_hoop_intensity",
             "outer_hoop_center_scale",
             "outer_hoop_radius_base",
@@ -565,6 +583,18 @@ class CausticFlareConfig(_ConfigBase):
             raise ValueError("curtain_ribbon_count must be >= 1")
         if self.outer_hoop_thickness_frac < 0.0:
             raise ValueError("outer_hoop_thickness_frac must be >= 0")
+        if not (0.0 <= self.primary_rim_mottle <= 1.0):
+            raise ValueError("primary_rim_mottle must be in [0, 1]")
+        if self.radial_streaks_intensity < 0.0 or self.radial_streaks_radius_frac <= 0.0:
+            raise ValueError("radial_streaks intensity must be >= 0 and radius > 0")
+        if not (0.0 < self.radial_streaks_span_deg <= 360.0):
+            raise ValueError("radial_streaks_span_deg must be in (0, 360]")
+        if self.radial_streaks_density <= 0.0 or self.radial_streaks_dispersion < 0.0:
+            raise ValueError("radial_streaks density must be > 0 and dispersion >= 0")
+        if not (0.0 <= self.radial_streaks_breakup <= 1.0):
+            raise ValueError("radial_streaks_breakup must be in [0, 1]")
+        if self.radial_streaks_min_rho < 0.0:
+            raise ValueError("radial_streaks_min_rho must be >= 0")
 
         self.axial_orb_tint_rgb = _as_tuple3(
             self.axial_orb_tint_rgb, "axial_orb_tint_rgb"

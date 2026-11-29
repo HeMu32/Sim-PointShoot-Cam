@@ -308,6 +308,20 @@ class TestAberrations(unittest.TestCase):
         _sync()
         self.assertLess(_symmetry_error(out, rotated), 2e-2)
 
+    def test_psf_core_retains_sharpness_and_decays_rapidly(self) -> None:
+        cfg = get_preset("vintage_caustic_rainbow").aberrations
+        lut = build_psf_lut_full(cfg, half_diagonal_px=5749.0)
+        # Inspect a mid-field slice (rho ~ 0.45) on a 61 MP frame.
+        rhos = cp.asnumpy(lut.rho_values)
+        mid_idx = int(np.argmin(np.abs(rhos - 0.45)))
+        kernel = cp.asnumpy(lut.kernels[mid_idx])
+        c = lut.radius
+        core_3x3 = float(kernel[c - 1 : c + 2, c - 1 : c + 2].sum())
+        center_val = float(kernel[c, c])
+        self.assertGreater(core_3x3, 0.55, "mid-field PSF core lost sharpness")
+        self.assertEqual(center_val, float(kernel.max()))
+        self.assertGreater(center_val, 3.0 * float(kernel[c, c + 2]))
+
 
 # ---------------------------------------------------------------------------
 # Glare / halo

@@ -73,6 +73,9 @@ class LightSource:
     kind: str
     flare_strength: float = 0.0
     core_3ch_fraction: float = 0.0
+    aspect_ratio: float = 1.0
+    length_px: float = 0.0
+    axis_angle_rad: float = 0.0
 
 
 @dataclass
@@ -267,7 +270,8 @@ class DefaultLightSourceEstimator:
         optical_center: tuple[float, float] | None = None,
         clip_margin: float = _DEFAULT_CLIP_MARGIN,
         glow_sigma_ds: float = 8.0,
-        min_flare_strength: float = 0.025,
+        min_flare_strength: float = 0.045,
+        strip_aspect_ratio: float = 2.5,
     ) -> None:
         if int(ds_scale) < 1:
             raise ValueError("ds_scale must be >= 1")
@@ -283,6 +287,8 @@ class DefaultLightSourceEstimator:
             raise ValueError("clip_margin must be in (0, 1]")
         if not (0.0 <= float(min_flare_strength) <= 1.0):
             raise ValueError("min_flare_strength must be in [0, 1]")
+        if not np.isfinite(strip_aspect_ratio) or float(strip_aspect_ratio) < 1.5:
+            raise ValueError("strip_aspect_ratio must be >= 1.5")
         self.ds_scale = int(ds_scale)
         self.max_sources = int(max_sources)
         self.min_area_ds = int(min_area_ds)
@@ -293,6 +299,7 @@ class DefaultLightSourceEstimator:
         self.clip_margin = float(clip_margin)
         self.glow_sigma_ds = float(glow_sigma_ds)
         self.min_flare_strength = float(min_flare_strength)
+        self.strip_aspect_ratio = float(strip_aspect_ratio)
 
     # -- public API -----------------------------------------------------
 
@@ -397,11 +404,26 @@ class DefaultLightSourceEstimator:
 
         # ---- first pass: locate peaks inside every component ---------------
         # Only the peak coordinates and component metadata are retained here.
-        # The (more expensive) colour / ring analysis is done only for the
-        # globally strongest peaks, which keeps the estimator fast.
+        # Elongated linear fixtures (fluorescent tubes, skylight slits, neon
+        # strips) are detected via 2x2 PCA covariance and kept as a single
+        # ``strip_light`` rather than fragmented into multiple point circles.
         objects = ndi.find_objects(labels)
         peak_records: list[
-            tuple[float, int, int, int, int, int, float, float]
+            tuple[
+                float,
+                int,
+                int,
+                int,
+                int,
+                int,
+                float,
+                float,
+                bool,
+                float,
+                float,
+                float,
+                float,
+            ]
         ] = []
         for label_id, slices in enumerate(objects, start=1):
             if slices is None:
@@ -413,15 +435,62 @@ class DefaultLightSourceEstimator:
                 continue
 
             radius_ds = float(np.sqrt(area_ds / np.pi))
-            if area_ds <= 64:
+            ys_core, xs_core = np.nonzero(component_core)
+            my = float(ys_core.mean())
+            mx = float(xs_core.mean())
+            dx_core = xs_core.astype(np.float64) - mx
+            dy_core = ys_core.astype(np.float64) - my
+            cxx = float(np.mean(dx_core * dx_core))
+            cyy = float(np.mean(dy_core * dy_core))
+            cxy = float(np.mean(dx_core * dy_core))
+            trace = cxx + cyy
+            diff = cxx - cyy
+            disc = float(np.sqrt(max(0.0, diff * diff + 4.0 * cxy * cxy)))
+            lam_max = max(0.25, 0.5 * (trace + disc))
+            lam_min = max(0.25, 0.5 * (trace - disc))
+            aspect_ratio = float(np.sqrt(lam_max / lam_min))
+            axis_angle = float(0.5 * np.arctan2(2.0 * cxy, diff))
+            strip_length_ds = float(3.5 * np.sqrt(lam_max))
+            strip_half_width_ds = float(max(1.0, 1.75 * np.sqrt(lam_min)))
+            is_strip = bool(
+                aspect_ratio >= self.strip_aspect_ratio
+                and strip_length_ds >= 6.0
+            )
+
+            if is_strip:
+                # Keep elongated linear light fixtures as one unified strip
+                # source, anchored at its surround-glow weighted hotspot (which
+                # lands at the midpoint for a uniform fluorescent tube and near
+                # the sun inside an unevenly lit skylight slit).
+                glow_core = glow_broad[slice_y, slice_x][ys_core, xs_core]
+                strip_w = (
+                    np.maximum(glow_core.astype(np.float64), 0.0)
+                    / max(c_min, _EPS)
+                    + 0.10
+                ) ** 4
+                w_sum = float(strip_w.sum())
+                if w_sum > _EPS:
+                    hy = float((ys_core * strip_w).sum() / w_sum)
+                    hx = float((xs_core * strip_w).sum() / w_sum)
+                else:
+                    hy, hx = my, mx
+                py = int(np.clip(round(hy), 0, component_core.shape[0] - 1))
+                px = int(np.clip(round(hx), 0, component_core.shape[1] - 1))
+                effective_radius_ds = float(max(radius_ds, strip_half_width_ds))
+                selected = [(py, px)]
+                rank_score = float(
+                    effective_radius_ds
+                    * (1.0 + float(np.clip(glow_norm[slice_y, slice_x][py, px], 0.0, 3.0)))
+                )
+            elif area_ds <= 64:
                 # Tiny specular clusters: the centroid is a reliable peak and
                 # avoiding a full EDT here keeps the estimator well under 100 ms
                 # on a 61 MP frame.
-                ys_core, xs_core = np.nonzero(component_core)
-                py = int(round(float(ys_core.mean())))
-                px = int(round(float(xs_core.mean())))
+                py = int(round(my))
+                px = int(round(mx))
                 effective_radius_ds = radius_ds
                 selected = [(py, px)]
+                rank_score = float(radius_ds)
             else:
                 glow_norm_core = glow_norm[slice_y, slice_x]
                 edt = ndi.distance_transform_edt(component_core)
@@ -435,7 +504,7 @@ class DefaultLightSourceEstimator:
                 # circles.  Distinct small lamps keep the configured minimum.
                 eff_sep = max(
                     int(self.peak_separation_ds),
-                    int(round(0.65 * effective_radius_ds)),
+                    int(round(0.85 * effective_radius_ds)),
                 )
                 footprint = 2 * eff_sep + 1
                 local_max = ndi.maximum_filter(
@@ -463,13 +532,14 @@ class DefaultLightSourceEstimator:
                         int(np.argmax(score)), score.shape
                     )
                     selected = [(int(py), int(px))]
+                rank_score = 0.0
 
             n_peaks = len(selected)
             for py, px in selected:
                 peak_records.append(
                     (
-                        float(radius_ds)
-                        if area_ds <= 64
+                        rank_score
+                        if (is_strip or area_ds <= 64)
                         else float(score[py, px]),
                         int(label_id),
                         int(slice_y.start + py),
@@ -478,6 +548,11 @@ class DefaultLightSourceEstimator:
                         int(n_peaks),
                         float(radius_ds),
                         float(effective_radius_ds),
+                        bool(is_strip),
+                        float(aspect_ratio),
+                        float(strip_length_ds if is_strip else 0.0),
+                        float(strip_half_width_ds),
+                        float(axis_angle),
                     )
                 )
 
@@ -497,6 +572,11 @@ class DefaultLightSourceEstimator:
             n_peaks,
             radius_ds,
             effective_radius_ds,
+            is_strip,
+            aspect_ratio,
+            strip_length_ds,
+            strip_half_width_ds,
+            axis_angle,
         ) in peak_records:
             slice_y, slice_x = objects[label_id - 1]
             pad = int(
@@ -561,17 +641,17 @@ class DefaultLightSourceEstimator:
 
             color_rgb = _normalise_color(color)
 
-            # Local position: weighted centroid of the peak neighbourhood
-            # (for a single symmetric disk this is exact, independent of ds).
+            # Local position: for a strip light use the glow-weighted centroid
+            # of the whole strip; otherwise use the weighted centroid of the
+            # peak neighbourhood (exact for a symmetric disk).
             local_h, local_w = component_local.shape
             yy_local = np.arange(local_h, dtype=np.float32)[:, None]
             xx_local = np.arange(local_w, dtype=np.float32)[None, :]
-            local_region = component_local & (
-                (yy_local - py) ** 2 + (xx_local - px) ** 2
-                <= max(2.0, local_radius) ** 2
-            )
-            if bool(local_region.any()):
-                weights = score * local_region
+            if is_strip:
+                glow_b_local = np.maximum(glow_broad[y0:y1, x0:x1], 0.0)
+                weights = (
+                    (glow_b_local / np.float32(max(c_min, _EPS)) + np.float32(0.10)) ** 4
+                ) * component_local.astype(np.float32)
                 weight_sum = float(weights.sum())
                 if weight_sum > _EPS:
                     cy_local = float((weights * yy_local).sum() / weight_sum)
@@ -579,14 +659,29 @@ class DefaultLightSourceEstimator:
                 else:
                     cy_local, cx_local = float(py), float(px)
             else:
-                cy_local, cx_local = float(py), float(px)
+                local_region = component_local & (
+                    (yy_local - py) ** 2 + (xx_local - px) ** 2
+                    <= max(2.0, local_radius) ** 2
+                )
+                if bool(local_region.any()):
+                    weights = score * local_region
+                    weight_sum = float(weights.sum())
+                    if weight_sum > _EPS:
+                        cy_local = float((weights * yy_local).sum() / weight_sum)
+                        cx_local = float((weights * xx_local).sum() / weight_sum)
+                    else:
+                        cy_local, cx_local = float(py), float(px)
+                else:
+                    cy_local, cx_local = float(py), float(px)
 
             cx_ds = float(x0) + cx_local
             cy_ds = float(y0) + cy_local
             x_px = (cx_ds + 0.5) * float(ds)
             y_px = (cy_ds + 0.5) * float(ds)
 
-            if touches_border:
+            if is_strip:
+                kind = "strip_light"
+            elif touches_border:
                 kind = "border_clipped"
             elif radius_ds <= 4.0:
                 kind = "point"
@@ -654,9 +749,14 @@ class DefaultLightSourceEstimator:
                 0.05, 0.55, core_3ch_fraction
             )
             area_score = _smoothstep(3.0e-5, 2.5e-3, area_frac)
+            # A genuine broad optical veiling halo rises clearly above the
+            # scene median background AND belongs to a non-trivial clipped area;
+            # gating by area_frac prevents tiny daylight specular specks on
+            # bright paint from borrowing surround brightness.
+            glow_above_bg = max(0.0, glow_broad_val - bg_luma)
             broad_glow_score = _smoothstep(
-                0.08 * c_min, 0.55 * c_min, glow_broad_val
-            )
+                0.08 * c_min, 0.50 * c_min, glow_above_bg
+            ) * _smoothstep(2.5e-5, 3.0e-4, area_frac)
             # A compact streetlamp in a night scene stands out by orders of
             # magnitude against the dark background, while a tiny 50-px distant
             # speck does not.
@@ -665,7 +765,7 @@ class DefaultLightSourceEstimator:
             )
             contrast_boost = _smoothstep(
                 15.0, 120.0, contrast_ratio
-            ) * _smoothstep(1.5e-5, 3.0e-4, area_frac)
+            ) * _smoothstep(1.2e-5, 1.0e-4, area_frac)
             raw_prominence = float(
                 sat_factor
                 * np.clip(
@@ -708,6 +808,9 @@ class DefaultLightSourceEstimator:
 
             nx = (x_px - center[0]) / radius_norm
             ny = (y_px - center[1]) / radius_norm
+            reported_radius_px = float(
+                (strip_half_width_ds if is_strip else effective_radius_ds) * ds
+            )
 
             sources.append(
                 LightSource(
@@ -715,7 +818,7 @@ class DefaultLightSourceEstimator:
                     y=float(y_px),
                     nx=float(nx),
                     ny=float(ny),
-                    radius_px=float(effective_radius_ds * ds),
+                    radius_px=reported_radius_px,
                     area_px=float(local_area_px),
                     estimated_flux=float(max(estimated_flux, 1e-6)),
                     peak_excess=float(peak_excess),
@@ -724,6 +827,9 @@ class DefaultLightSourceEstimator:
                     kind=kind,
                     flare_strength=float(flare_strength),
                     core_3ch_fraction=float(core_3ch_fraction),
+                    aspect_ratio=float(aspect_ratio),
+                    length_px=float(strip_length_ds * ds if is_strip else 0.0),
+                    axis_angle_rad=float(axis_angle if is_strip else 0.0),
                 )
             )
 
@@ -741,7 +847,21 @@ class DefaultLightSourceEstimator:
             amplitude = np.asarray(source.color_rgb, dtype=np.float32) * np.float32(
                 source.peak_excess
             )
-            _splat_excess(excess, x_ds, y_ds, sigma_ds, amplitude)
+            if source.kind == "strip_light" and source.length_px > 2.2 * source.radius_px:
+                half_len_ds = 0.5 * source.length_px / float(ds)
+                n_samples = int(np.clip(round(source.length_px / max(source.radius_px, float(ds))), 3, 11))
+                ca = float(np.cos(source.axis_angle_rad))
+                sa = float(np.sin(source.axis_angle_rad))
+                for t in np.linspace(-half_len_ds, half_len_ds, n_samples):
+                    _splat_excess(
+                        excess,
+                        x_ds + float(t) * ca,
+                        y_ds + float(t) * sa,
+                        sigma_ds,
+                        amplitude,
+                    )
+            else:
+                _splat_excess(excess, x_ds, y_ds, sigma_ds, amplitude)
 
         excess = np.nan_to_num(excess, nan=0.0, posinf=0.0, neginf=0.0)
         np.maximum(excess, 0.0, out=excess)
@@ -864,6 +984,9 @@ class ManualLightSourceEstimator:
                     / max(1.0, float(height) * float(width))
                     * 1.0e4
                 )
+                aspect_ratio = float(getattr(source, "aspect_ratio", 1.0))
+                length_px = float(getattr(source, "length_px", 0.0))
+                axis_angle_rad = float(getattr(source, "axis_angle_rad", 0.0))
             else:
                 if (
                     len(spec) == 5
@@ -903,6 +1026,9 @@ class ManualLightSourceEstimator:
                 )
                 confidence = 1.0
                 kind = "point" if radius_px <= 4.0 * ds else "extended_clipped"
+                aspect_ratio = 1.0
+                length_px = 0.0
+                axis_angle_rad = 0.0
 
             x_ds = x_px / float(ds) - 0.5
             y_ds = y_px / float(ds) - 0.5
@@ -927,6 +1053,9 @@ class ManualLightSourceEstimator:
                     kind=str(kind),
                     flare_strength=float(flare_strength),
                     core_3ch_fraction=float(core_3ch_fraction),
+                    aspect_ratio=float(aspect_ratio),
+                    length_px=float(length_px),
+                    axis_angle_rad=float(axis_angle_rad),
                 )
             )
 
