@@ -1,0 +1,19 @@
+id	title	url	type	status	note
+H01-001	ISO 9358:1994 Optics and optical instruments — Veiling glare of image-forming systems — Definitions and methods of measurement	https://www.iso.org/standard/17042.html	standard	fetched	官方预览（iteh 5 页正文）：clause 2 定义 VGI/VGIB/GSF/GSFR + 4.1 积分法几何；付费正文未取
+H01-001b	BS ISO 9358:1994（antpedia 扫描）	https://img.antpedia.com/standard/files/pdfs_ora/20230612/bs/BS%20ISO/BS%20ISO%2009358-1994%20(2000).pdf	standard	failed-encoding	pdftotext 输出乱码，2 KB，不可读
+H01-001c	ISO 9358:1994（iteh 预览，含定义页）	https://cdn.standards.iteh.ai/samples/17042/35d0439533e0421da78d6d528b2f3832/ISO-9358-1994.pdf	standard	fetched	31 KB 文本，clause 2.1–2.5 与 4.1.2 完整，笔记 001 的依据
+H01-001d	BS ISO 9358:1994（avadocuments 预览）	https://www.avadocuments.com/preview/bs-iso-9358-1994.pdf	standard	failed-encoding	pdftotext 乱码，不可读
+H01-001e	ISO/DIS 9358（2024 修订，Stray light）	https://www.iso.org/standard/82179.html	standard	abstract-only	新版加入 PST；与 1994 版不完全等价，仅登记
+H01-002	Talvala, Adams, Horowitz, Levoy — Veiling Glare in High Dynamic Range Imaging	https://graphics.stanford.edu/papers/glare_removal/glare_removal.pdf	conference	fetched	SIGGRAPH 2007；实测三机 GSF，20 档/30 px/15× 等数值
+H01-002b	Kovačević et al. — Practical assessment of veiling glare in camera lens system	http://jged.uns.ac.rs/index.php/jged/article/download/542/616/1286	journal	fetched	JGED 5(2) 2014；VGI 1–10%、镀膜差 0.7%、照度容差 20%，作 001 佐证未单列笔记
+H01-003	Hullin, Eisemann, Seidel, Lee — Physically-Based Real-Time Lens Flare Rendering	https://cg.skku.edu/pub/papers/2011-hullin-siggraph-flare-cam.pdf	conference	fetched	ACM TOG 30(4) 2011；n(n−1)/2 鬼像路径、91 条、FrFT 振铃、四分之一波长膜
+H01-004	Nasse — Depth of Field and Bokeh（Carl Zeiss）	https://lenspire.zeiss.com/photo/app/uploads/2022/02/technical-article-depth-of-field-and-bokeh.pdf	technical doc	fetched	球差亮环、0.4 mm 越过点、弥散圆 0.1–0.6 mm、绿边
+H01-005	Reddy, Hashemi — Apodization pupils: design and performance	https://iopscience.iop.org/article/10.1088/1742-6596/1096/1/012140/pdf	conference	fetched	IOP CS 1096 012140 (2019)；SLL 0.15→0.03、轴向 0.32→0.2、瑞利 3.83
+H01-006	Peatross, Ware — Physics of Light and Optics（Ch.10–11）	https://optics.byu.edu/docs/opticsbook.pdf	book	fetched	开放教材；艾里斑 1.22λ/D、环 1.75/0.42/0.17%、菲涅耳数
+H01-007	Synopsys — Ghost Image Reduction in Lens Systems with Nano-Structured AR-Coatings	https://www.synopsys.com/content/dam/synopsys/photonic-solutions/documents/pdf-demos/ghost-image-reduction-lens-systems.pdf	technical doc	fetched	MgF₂ 1.33%→0.2%、探测器 36%、鬼像 1.2e-4/4.3e-5
+H01-008	Optikos — Stray Light Measurement (LensCheck GSF)	http://www.optikos.com/wp-content/uploads/2020/07/Stray-Light-Measurement_07.01.2020.pdf	technical doc	failed-http	0 字节，服务器拒连；仅从搜索摘要得知 GSF 测量装置，未取
+H01-009	McCann — Camera Glare Spread Function（网页）	https://www.mccannimaging.com/Glare_in_Vision/Camera_Glare_Spread_Function.html	technical doc	fetched	HTML；给出 [2n²−n] 寄生像计数与 ISO 9358 评述，作 001/003 背景，未单列笔记
+H01-010	US7471435B2 — Apodization technique for enhanced resolution	https://patents.google.com/patent/US7471435B2/en	patent	failed-503	Google Patents 连续 503（自动查询拦截）；换 FPO/Justia 亦 403，未取
+H01-011	EPFL thesis 3288 — Measurement and interpretation of the 3D amplitude PSF	https://infoscience.epfl.ch/record/51062	thesis	failed-429	服务器 429（重载保护）；未取
+H01-012	Effect of adding First Order Aberrations to Third Order Aberrations on PSF	https://journal.uokufa.edu.iq/index.php/jkp/article/download/7379/6956	journal	failed-tls	SSL/TLS 握手失败，未取；#4 改用 004
+H01-013	The Effect of Focus Error and Spherical Aberration on Sharp Edge Image Intensity	https://tjps.tu.edu.iq/index.php/tjps/article/download/634/296	journal	failed-http	返回 HTML 错误页（1.6 KB），未取；#4 改用 004

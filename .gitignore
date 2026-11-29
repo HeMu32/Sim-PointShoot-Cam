@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+dist/
+build/
+
+# Large binary RAW inputs & generated outputs
+Samples/*.dng
+Samples/*.DNG
+outputs/
+
+# Local IDE / OS files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
