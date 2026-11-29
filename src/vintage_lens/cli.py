@@ -280,6 +280,12 @@ def process_dng(
                 "y": float(source.y),
                 "radius_px": float(source.radius_px),
                 "estimated_flux": float(source.estimated_flux),
+                "flare_strength": float(
+                    getattr(source, "flare_strength", 0.0)
+                ),
+                "core_3ch_fraction": float(
+                    getattr(source, "core_3ch_fraction", 0.0)
+                ),
                 "kind": str(source.kind),
             }
             for source in light_field.sources

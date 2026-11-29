@@ -24,6 +24,7 @@ __all__ = [
     "GlareHaloConfig",
     "GhostPathSpec",
     "ArcFlareSpec",
+    "CausticFlareConfig",
     "GhostsFlaresConfig",
     "VignettingConfig",
     "LensProfile",
@@ -365,6 +366,224 @@ class ArcFlareSpec(_ConfigBase):
 
 
 @dataclass
+class CausticFlareConfig(_ConfigBase):
+    """Continuous-spectrum off-axis caustic rainbow flare model.
+
+    The model is deliberately built from rotationally equivariant polar
+    quantities only.  Every component is evaluated as a function of the source
+    azimuth ``phi_s`` and the relative angle ``phi - phi_s`` around the optical
+    centre, so rotating a source around the centre produces the identically
+    rotated optical response.
+
+    The primary caustic crescent, the giant outer rainbow hoop, the ribbed
+    near-source shell, the sweeping diagonal curtain and the warm opposite-edge
+    barrel veil are all integrated over ``n_wavelengths`` spectral samples.  A
+    normalised smooth tristimulus response maps those samples to camera-WB RGB,
+    which is what produces a genuine violet -> blue -> cyan -> green -> yellow ->
+    orange -> red prismatic progression rather than a crude three-band rainbow.
+    """
+
+    enabled: bool = False
+
+    # -- spectral integration ------------------------------------------------
+    n_wavelengths: int = 17
+    wavelength_min_nm: float = 425.0
+    wavelength_max_nm: float = 665.0
+    dispersion_strength: float = 1.0
+    intensity: float = 0.34
+    max_sources: int = 8
+
+    # -- radial zone gates ---------------------------------------------------
+    zone1_rho_start: float = 0.12
+    zone1_rho_full: float = 0.20
+    zone2_rho_start: float = 0.12
+    zone2_rho_full: float = 0.26
+    far_rho_fade_start: float = 0.86
+    far_rho_fade_end: float = 1.15
+
+    # -- Zone 0: compact axial / near-axial violet ghost orb ------------------
+    axial_orb_intensity: float = 0.070
+    axial_orb_radius_frac: float = 0.020
+    axial_orb_offset_frac: float = 0.30
+    axial_orb_tint_rgb: tuple[float, float, float] = (0.58, 0.34, 1.00)
+    axial_glow_intensity: float = 0.015
+    axial_glow_radius_frac: float = 0.060
+
+    # -- Zone 1: primary caustic crescent ("ring of fire") --------------------
+    primary_rim_intensity: float = 0.30
+    primary_interior_intensity: float = 0.38
+    primary_center_scale: float = 0.13
+    primary_radius_gain: float = 1.02
+    primary_radial_dispersion: float = 0.45
+    primary_rim_radial_dispersion: float = 0.08
+    primary_rim_thickness_frac: float = 0.018
+    primary_inner_decay_frac: float = 0.18
+    primary_inner_eps_frac: float = 0.035
+    primary_angular_span_deg: float = 170.0
+    primary_angular_softness: float = 0.60
+    primary_striation_strength: float = 0.42
+    primary_striation_freqs: tuple[float, float, float] = (6.0, 11.0, 17.0)
+    primary_striation_phase_dispersion: float = 1.4
+    primary_striation_radial_freq: float = 3.0
+
+    # -- Zone 2: gossamer partial outer rainbow arc --------------------------
+    outer_hoop_intensity: float = 0.040
+    outer_hoop_center_scale: float = 0.18
+    outer_hoop_radius_base: float = 0.50
+    outer_hoop_radius_slope: float = 0.30
+    outer_hoop_thickness_frac: float = 0.140
+    outer_hoop_radial_dispersion: float = 0.65
+    outer_hoop_angular_span_deg: float = 100.0
+    outer_hoop_angular_softness: float = 0.80
+
+    # -- Zone 2: near-source ribbed chromatic shell / fan ---------------------
+    shell_intensity: float = 0.14
+    shell_radius_frac: float = 0.40
+    shell_rib_count: int = 14
+    shell_angular_span_deg: float = 150.0
+    shell_rib_sharpness: float = 1.15
+    shell_dispersion: float = 0.50
+    shell_inner_arc_frac: float = 0.18
+    shell_min_rho: float = 0.28
+
+    # -- Zone 2: broad soft fanning rainbow ribbons --------------------------
+    curtain_intensity: float = 0.030
+    curtain_ribbon_count: int = 5
+    curtain_ribbon_softness: float = 1.6
+    curtain_radial_fade_rho: float = 0.12
+    curtain_along_freq: float = 2.0
+    curtain_angular_span_deg: float = 150.0
+    curtain_dispersion: float = 0.60
+    curtain_length_frac: float = 0.95
+    curtain_min_rho: float = 0.24
+
+    # -- Zone 2: opposite-edge warm barrel-bounce veil ------------------------
+    barrel_veil_intensity: float = 0.035
+    barrel_veil_tint_rgb: tuple[float, float, float] = (1.00, 0.30, 0.12)
+    barrel_veil_radius_frac: float = 0.88
+    barrel_veil_sigma_radial_frac: float = 0.12
+    barrel_veil_sigma_angular_deg: float = 40.0
+    barrel_veil_min_rho: float = 0.32
+
+    def __post_init__(self) -> None:
+        self.enabled = bool(self.enabled)
+        self.n_wavelengths = int(self.n_wavelengths)
+        self.wavelength_min_nm = float(self.wavelength_min_nm)
+        self.wavelength_max_nm = float(self.wavelength_max_nm)
+        self.dispersion_strength = float(self.dispersion_strength)
+        self.intensity = float(self.intensity)
+        self.max_sources = int(self.max_sources)
+
+        for name in (
+            "zone1_rho_start",
+            "zone1_rho_full",
+            "zone2_rho_start",
+            "zone2_rho_full",
+            "far_rho_fade_start",
+            "far_rho_fade_end",
+            "axial_orb_intensity",
+            "axial_orb_radius_frac",
+            "axial_orb_offset_frac",
+            "axial_glow_intensity",
+            "axial_glow_radius_frac",
+            "primary_rim_intensity",
+            "primary_interior_intensity",
+            "primary_center_scale",
+            "primary_radius_gain",
+            "primary_radial_dispersion",
+            "primary_rim_radial_dispersion",
+            "primary_rim_thickness_frac",
+            "primary_inner_decay_frac",
+            "primary_inner_eps_frac",
+            "primary_angular_span_deg",
+            "primary_angular_softness",
+            "primary_striation_strength",
+            "primary_striation_phase_dispersion",
+            "primary_striation_radial_freq",
+            "outer_hoop_intensity",
+            "outer_hoop_center_scale",
+            "outer_hoop_radius_base",
+            "outer_hoop_radius_slope",
+            "outer_hoop_thickness_frac",
+            "outer_hoop_radial_dispersion",
+            "outer_hoop_angular_span_deg",
+            "outer_hoop_angular_softness",
+            "shell_intensity",
+            "shell_radius_frac",
+            "shell_angular_span_deg",
+            "shell_rib_sharpness",
+            "shell_dispersion",
+            "shell_inner_arc_frac",
+            "shell_min_rho",
+            "curtain_intensity",
+            "curtain_ribbon_softness",
+            "curtain_radial_fade_rho",
+            "curtain_along_freq",
+            "curtain_angular_span_deg",
+            "curtain_dispersion",
+            "curtain_length_frac",
+            "curtain_min_rho",
+            "barrel_veil_intensity",
+            "barrel_veil_radius_frac",
+            "barrel_veil_sigma_radial_frac",
+            "barrel_veil_sigma_angular_deg",
+            "barrel_veil_min_rho",
+        ):
+            _require_finite(getattr(self, name), name)
+
+        if self.n_wavelengths < 3:
+            raise ValueError("n_wavelengths must be >= 3")
+        if self.max_sources < 1:
+            raise ValueError("max_sources must be >= 1")
+        if self.wavelength_min_nm < 380.0 or self.wavelength_max_nm > 720.0:
+            raise ValueError("wavelength range must lie inside 380..720 nm")
+        if self.wavelength_max_nm <= self.wavelength_min_nm:
+            raise ValueError("wavelength_max_nm must exceed wavelength_min_nm")
+        if self.dispersion_strength < 0.0:
+            raise ValueError("dispersion_strength must be >= 0")
+        if self.intensity < 0.0:
+            raise ValueError("intensity must be >= 0")
+        if not (0.0 <= self.zone1_rho_start < self.zone1_rho_full):
+            raise ValueError("zone1 rho gates must satisfy 0 <= start < full")
+        if not (0.0 <= self.zone2_rho_start < self.zone2_rho_full):
+            raise ValueError("zone2 rho gates must satisfy 0 <= start < full")
+        if not (self.far_rho_fade_start < self.far_rho_fade_end):
+            raise ValueError("far rho fade gates must increase")
+        if self.primary_center_scale < 0.0 or self.primary_center_scale > 0.30:
+            raise ValueError("primary_center_scale must be in [0, 0.30]")
+        if self.primary_radius_gain <= 0.0:
+            raise ValueError("primary_radius_gain must be > 0")
+        if not (0.0 < self.primary_angular_span_deg <= 360.0):
+            raise ValueError("primary_angular_span_deg must be in (0, 360]")
+        if not (0.0 <= self.primary_striation_strength <= 1.0):
+            raise ValueError("primary_striation_strength must be in [0, 1]")
+        if not (0.0 < self.outer_hoop_angular_span_deg <= 360.0):
+            raise ValueError("outer_hoop_angular_span_deg must be in (0, 360]")
+        if self.shell_rib_count < 3:
+            raise ValueError("shell_rib_count must be >= 3")
+        if self.curtain_ribbon_count < 1:
+            raise ValueError("curtain_ribbon_count must be >= 1")
+        if self.outer_hoop_thickness_frac < 0.0:
+            raise ValueError("outer_hoop_thickness_frac must be >= 0")
+
+        self.axial_orb_tint_rgb = _as_tuple3(
+            self.axial_orb_tint_rgb, "axial_orb_tint_rgb"
+        )
+        self.primary_striation_freqs = _as_tuple3(
+            self.primary_striation_freqs, "primary_striation_freqs"
+        )
+        self.barrel_veil_tint_rgb = _as_tuple3(
+            self.barrel_veil_tint_rgb, "barrel_veil_tint_rgb"
+        )
+        if any(v < 0.0 for v in self.axial_orb_tint_rgb):
+            raise ValueError("axial_orb_tint_rgb must be >= 0")
+        if any(v <= 0.0 for v in self.barrel_veil_tint_rgb):
+            raise ValueError("barrel_veil_tint_rgb must be > 0")
+        if any(v <= 0.0 for v in self.primary_striation_freqs):
+            raise ValueError("primary_striation_freqs must be > 0")
+
+
+@dataclass
 class GhostsFlaresConfig(_ConfigBase):
     """Multi-path ghost and flare configuration."""
 
@@ -377,6 +596,7 @@ class GhostsFlaresConfig(_ConfigBase):
     cover_glass_halo_strength: float = 0.018
     cover_glass_halo_radius_frac: float = 0.14
     directional_wash_strength: float = 0.020
+    caustic_flares: CausticFlareConfig = field(default_factory=CausticFlareConfig)
 
     def __post_init__(self) -> None:
         self.enabled = bool(self.enabled)
@@ -404,6 +624,8 @@ class GhostsFlaresConfig(_ConfigBase):
             flare if isinstance(flare, ArcFlareSpec) else ArcFlareSpec.from_dict(flare)
             for flare in self.arc_flares
         ]
+        if not isinstance(self.caustic_flares, CausticFlareConfig):
+            self.caustic_flares = CausticFlareConfig.from_dict(self.caustic_flares)
 
 
 # ---------------------------------------------------------------------------

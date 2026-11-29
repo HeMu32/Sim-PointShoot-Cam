@@ -85,6 +85,7 @@ class OpticalDiagnostics:
     peak_pool_gb: float = 0.0
     peak_device_gb: float = 0.0
     tracker: VramTracker | None = None
+    caustic_layer_ds: cp.ndarray | None = None
 
     def __getitem__(self, key: str) -> Any:
         if not hasattr(self, key):
@@ -104,6 +105,7 @@ class OpticalDiagnostics:
             "stage_times_ms",
             "peak_pool_gb",
             "peak_device_gb",
+            "caustic_layer_ds",
         )
 
     def items(self):
@@ -211,6 +213,7 @@ class OpticalPipeline:
 
         glare_layer_full: cp.ndarray | None = None
         ghost_layer_full: cp.ndarray | None = None
+        caustic_layer_full: cp.ndarray | None = None
         glare_scale = 1
         ghost_scale = 1
 
@@ -253,7 +256,10 @@ class OpticalPipeline:
                     center,
                     return_diagnostics=True,
                 )
-                ghost_layer_full = ghost_diag.flare_only_ds
+                ghost_layer_full = ghost_diag.ghost_layer_ds
+                if ghost_layer_full is None:
+                    ghost_layer_full = ghost_diag.flare_only_ds
+                caustic_layer_full = ghost_diag.caustic_layer_ds
                 ghost_scale = int(ghost_diag.scale)
                 current = next_img
         stage_times["ghosts_flares"] = (time.perf_counter() - stage_started) * 1000.0
@@ -288,6 +294,16 @@ class OpticalPipeline:
             peak_pool_gb=float(self.tracker.peak_used_gb),
             peak_device_gb=float(self.tracker.peak_device_used_gb),
             tracker=self.tracker,
+            caustic_layer_ds=(
+                None
+                if caustic_layer_full is None
+                else _ds_layer(
+                    caustic_layer_full,
+                    height,
+                    width,
+                    self.diagnostics_scale,
+                )
+            ),
         )
         self.last_diagnostics = diagnostics
         if return_diagnostics:

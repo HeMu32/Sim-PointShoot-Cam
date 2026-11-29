@@ -711,7 +711,7 @@ class TestPresetsAndPipeline(unittest.TestCase):
     def tearDown(self) -> None:
         free_gpu_memory()
 
-    def test_four_presets_and_yaml_roundtrip(self) -> None:
+    def test_five_presets_and_yaml_roundtrip(self) -> None:
         names = list_presets()
         self.assertEqual(
             names,
@@ -719,6 +719,7 @@ class TestPresetsAndPipeline(unittest.TestCase):
                 "vintage_compact_1990s",
                 "uncoated_1950s_triplet",
                 "hazy_night_point_shoot",
+                "vintage_caustic_rainbow",
                 "identity_passthrough",
             ],
         )

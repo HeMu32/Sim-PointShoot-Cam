@@ -219,6 +219,32 @@ def _side_by_side(
     return np.asarray(canvas, dtype=np.uint8)
 
 
+def _panel_strip(
+    panels: list[np.ndarray],
+    labels: list[str],
+    *,
+    gap: int = 8,
+) -> np.ndarray:
+    """Compose labelled RGB panels into one horizontal diagnostic strip."""
+
+    if not panels:
+        raise ValueError("at least one panel is required")
+    if len(panels) != len(labels):
+        raise ValueError("panels and labels must have the same length")
+    images = [
+        _draw_header(panel, label)
+        for panel, label in zip(panels, labels)
+    ]
+    height = max(image.height for image in images)
+    width = sum(image.width for image in images) + gap * (len(images) - 1)
+    canvas = Image.new("RGB", (width, height), _HEADER_BG)
+    x = 0
+    for image in images:
+        canvas.paste(image, (x, 0))
+        x += image.width + gap
+    return np.asarray(canvas, dtype=np.uint8)
+
+
 def _safe_preview(
     source: Any,
     meta: DngMetadata,
@@ -478,6 +504,10 @@ def _source_summary(source: Any) -> dict[str, Any]:
         "color_rgb": [_json_number(v) for v in source.color_rgb],
         "confidence": _json_number(source.confidence),
         "kind": str(source.kind),
+        "flare_strength": _json_number(getattr(source, "flare_strength", 0.0)),
+        "core_3ch_fraction": _json_number(
+            getattr(source, "core_3ch_fraction", 0.0)
+        ),
     }
 
 
@@ -539,17 +569,21 @@ def save_diagnostic_bundle(
     ghosts = render_layer_preview(
         diagnostics.ghost_layer_ds, meta, max_dim=1200, gain_ev=2.0
     )
-    if glare.shape != ghosts.shape:
-        height = min(glare.shape[0], ghosts.shape[0])
-        width = min(glare.shape[1], ghosts.shape[1])
-        glare = glare[:height, :width]
-        ghosts = ghosts[:height, :width]
-    layers_img = _side_by_side(
-        glare,
-        ghosts,
-        "Glare / SA Halo (+2 EV)",
-        "Ghosts / Arc Flares (+2 EV)",
-    )
+    caustic_layer = getattr(diagnostics, "caustic_layer_ds", None)
+    caustic = None
+    if caustic_layer is not None:
+        caustic = render_layer_preview(
+            caustic_layer, meta, max_dim=1200, gain_ev=2.0
+        )
+    panels = [glare, ghosts]
+    labels = ["Glare / SA Halo (+2 EV)", "Ghosts / Arc Flares (+2 EV)"]
+    if caustic is not None:
+        panels.append(caustic)
+        labels.append("Caustic Rainbow (+2 EV)")
+    height = min(panel.shape[0] for panel in panels)
+    width = min(panel.shape[1] for panel in panels)
+    panels = [panel[:height, :width] for panel in panels]
+    layers_img = _panel_strip(panels, labels)
     layers_path = out_dir / f"{stem}_layers.png"
     Image.fromarray(layers_img, mode="RGB").save(layers_path, format="PNG")
     paths["layers"] = layers_path
@@ -616,6 +650,11 @@ def save_diagnostic_bundle(
                 _json_number(light_field.optical_center[1]),
             ],
         },
+        "caustic_layer_energy": (
+            _json_number(float(cp.sum(caustic_layer)))
+            if caustic_layer is not None
+            else 0.0
+        ),
         "stage_times_ms": stage_times,
         "peak_cupy_pool_gib": _json_number(peak_pool),
         "peak_cuda_device_gib": _json_number(peak_device),

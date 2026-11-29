@@ -28,6 +28,7 @@ from ..utils.fft_utils import (
     upsample_bilinear_rgb,
 )
 from ..utils.vram import free_gpu_memory
+from .caustic_flares import render_caustic_flares
 from .coords import half_diagonal, optical_center_px
 
 __all__ = [
@@ -300,10 +301,23 @@ def homothetic_warp(
 
 
 def _source_flux_weight(source) -> float:
+    """Proportional calibrated flare weight for one source.
+
+    ``flare_strength`` is the physically calibrated ``[0, 1]`` driving weight.
+    Legacy synthetic sources that predate the calibrated estimator carry the
+    dataclass default ``0.0``; only those fall back to a soft linear flux
+    response.  The old ``sqrt(flux / 1000)`` response is deliberately gone:
+    it made weak highlights (flux ~ 10) look half as strong as the sun
+    (flux ~ 15000).
+    """
+
+    flare = float(getattr(source, "flare_strength", 0.0))
+    if math.isfinite(flare) and flare > 0.0:
+        return float(min(1.0, max(0.0, flare)))
     flux = float(max(0.0, float(getattr(source, "estimated_flux", 0.0))))
-    if not math.isfinite(flux):
+    if not math.isfinite(flux) or flux <= 0.0:
         return 0.0
-    return float(min(1.0, math.sqrt(flux / 1000.0)))
+    return float(min(1.0, flux / 1000.0))
 
 
 def _source_rho_phi(
@@ -447,6 +461,7 @@ class GhostsFlaresDiagnostics:
     arc_layer_ds: cp.ndarray | None = None
     cover_glass_ds: cp.ndarray | None = None
     directional_wash_ds: cp.ndarray | None = None
+    caustic_layer_ds: cp.ndarray | None = None
 
     @property
     def shape(self) -> tuple[int, ...]:
@@ -537,8 +552,13 @@ def apply_ghosts_flares(
 
     img_ds = _resize_rgb(img, ds_h, ds_w, area=True)
     excess_ds = _excess_rgb(light_field, ds_h, ds_w)
-    source_canvas = cp.maximum(img_ds - cp.float32(config.source_threshold), 0.0)
-    source_canvas += cp.float32(config.excess_weight) * excess_ds
+    # Gentle super-linear gating: a mildly clipped 1.0 wall / cloud no longer
+    # floods the ghost paths, while a truly bright source (2.0+ plus its
+    # calibrated excess map) still drives crisp optical ghosts.
+    continuous = cp.maximum(
+        img_ds - cp.float32(config.source_threshold), 0.0
+    ) ** cp.float32(1.4)
+    source_canvas = continuous + cp.float32(config.excess_weight) * excess_ds
     source_canvas = cp.nan_to_num(
         source_canvas, nan=0.0, posinf=0.0, neginf=0.0
     )
@@ -549,6 +569,7 @@ def apply_ghosts_flares(
     cover_layer = cp.zeros((ds_h, ds_w, 3), dtype=cp.float32)
     arc_layer = cp.zeros((ds_h, ds_w, 3), dtype=cp.float32)
     wash_layer = cp.zeros((ds_h, ds_w, 3), dtype=cp.float32)
+    caustic_layer = cp.zeros((ds_h, ds_w, 3), dtype=cp.float32)
 
     yy_ds, xx_ds = cp.mgrid[0:ds_h, 0:ds_w].astype(cp.float32)
     rho_out = cp.hypot(xx_ds - cp.float32(cx_ds), yy_ds - cp.float32(cy_ds)) / cp.float32(
@@ -637,13 +658,32 @@ def apply_ghosts_flares(
             width,
         )
 
-    flare_ds = ghost_layer + cover_layer + arc_layer + wash_layer
+    # ------------------------------------------------------------------
+    # 4. Off-axis caustic rainbow flares (continuous 9-wavelength
+    #    dispersion, strictly rotationally equivariant, no starburst).
+    # ------------------------------------------------------------------
+    if bool(config.caustic_flares.enabled) and sources:
+        caustic_layer = render_caustic_flares(
+            light_field,
+            ds_h,
+            ds_w,
+            config.caustic_flares,
+            optical_center,
+            full_height=height,
+            full_width=width,
+            sources=sources,
+        )
+
+    flare_ds = (
+        ghost_layer + cover_layer + arc_layer + wash_layer + caustic_layer
+    )
     flare_ds = cp.nan_to_num(flare_ds, nan=0.0, posinf=0.0, neginf=0.0)
     cp.maximum(flare_ds, 0.0, out=flare_ds)
     cp.maximum(ghost_layer, 0.0, out=ghost_layer)
     cp.maximum(cover_layer, 0.0, out=cover_layer)
     cp.maximum(arc_layer, 0.0, out=arc_layer)
     cp.maximum(wash_layer, 0.0, out=wash_layer)
+    cp.maximum(caustic_layer, 0.0, out=caustic_layer)
     if float(cp.max(flare_ds)) > 1e12:
         flare_ds = cp.minimum(flare_ds, cp.float32(1e12))
 
@@ -660,6 +700,7 @@ def apply_ghosts_flares(
             arc_layer_ds=arc_layer + wash_layer,
             cover_glass_ds=cover_layer,
             directional_wash_ds=wash_layer,
+            caustic_layer_ds=caustic_layer,
         )
         return out, diagnostics
     return out

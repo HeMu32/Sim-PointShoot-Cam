@@ -22,6 +22,7 @@ from .coords import (
     optical_center_px,
     radial_distance_px,
 )
+from .caustic_flares import render_caustic_flares, spectral_response
 from .ghosts_flares import (
     GhostsFlaresDiagnostics,
     apply_ghosts_and_flares,
@@ -71,5 +72,7 @@ __all__ = [
     "normalized_radius",
     "optical_center_px",
     "radial_distance_px",
+    "render_caustic_flares",
+    "spectral_response",
     "vignetting_map",
 ]

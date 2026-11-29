@@ -1,6 +1,6 @@
 """Built-in vintage lens presets.
 
-Four complete prescriptions are provided:
+Five complete prescriptions are provided:
 
 ``vintage_compact_1990s``
     A 1990s point-and-shoot compact zoom: moderate VGI, pearly SA halo with
@@ -14,6 +14,12 @@ Four complete prescriptions are provided:
     A night-scene point-and-shoot: vivid chromatic starburst, micro-scatter
     corona, ten crisp FrFT-ringed / polygonal ghosts, a strong cover-glass halo
     and moderate veiling glare.
+``vintage_caustic_rainbow``
+    A classic wide-angle / compact retrofocus prescription: **no starburst**,
+    subtle veiling glare and SA halo, a compact violet axial orb plus small
+    cyan/green coating ghosts, and the full continuous-spectrum off-axis caustic
+    rainbow engine (crescent, outer hoop, ribbed shell, diagonal curtains and
+    warm barrel veil).
 ``identity_passthrough``
     Every optical stage disabled; this is the pure debayer + highlight recovery
     baseline used for round-trip validation.
@@ -27,6 +33,7 @@ from __future__ import annotations
 from ..config import (
     AberrationConfig,
     ArcFlareSpec,
+    CausticFlareConfig,
     GhostPathSpec,
     GhostsFlaresConfig,
     GlareHaloConfig,
@@ -369,6 +376,166 @@ def _hazy_night_point_shoot() -> LensProfile:
     )
 
 
+def _vintage_caustic_rainbow() -> LensProfile:
+    ghosts = [
+        _ghost(
+            -0.92, 0.012, 0.0030, (0.72, 0.45, 1.05), "frft_ring", 8,
+            ring_width=0.30, frft_rings=2.8,
+            cats_eye_strength=0.35, field_falloff=0.25,
+        ),
+        _ghost(
+            -1.55, 0.018, 0.0015, (0.45, 1.00, 0.72), "soft_halo", 8,
+            ring_width=0.28, frft_rings=2.0,
+            cats_eye_strength=0.30, field_falloff=0.30,
+        ),
+        _ghost(
+            0.62, 0.010, 0.00125, (0.55, 0.90, 1.05), "ring", 8,
+            ring_width=0.26, frft_rings=2.0,
+            cats_eye_strength=0.35, field_falloff=0.25,
+        ),
+        _ghost(
+            -2.00, 0.028, 0.00075, (1.00, 0.55, 0.75), "polygon", 8,
+            ring_width=0.22, frft_rings=1.5,
+            cats_eye_strength=0.40, field_falloff=0.40,
+        ),
+    ]
+    caustics = CausticFlareConfig(
+        enabled=True,
+        n_wavelengths=17,
+        wavelength_min_nm=425.0,
+        wavelength_max_nm=665.0,
+        dispersion_strength=1.0,
+        intensity=0.34,
+        max_sources=6,
+        zone1_rho_start=0.12,
+        zone1_rho_full=0.20,
+        zone2_rho_start=0.12,
+        zone2_rho_full=0.26,
+        far_rho_fade_start=0.86,
+        far_rho_fade_end=1.15,
+        axial_orb_intensity=0.070,
+        axial_orb_radius_frac=0.018,
+        axial_orb_offset_frac=0.30,
+        axial_orb_tint_rgb=(0.58, 0.34, 1.00),
+        axial_glow_intensity=0.015,
+        axial_glow_radius_frac=0.060,
+        primary_rim_intensity=0.30,
+        primary_interior_intensity=0.38,
+        primary_center_scale=0.13,
+        primary_radius_gain=1.02,
+        primary_radial_dispersion=0.45,
+        primary_rim_radial_dispersion=0.08,
+        primary_rim_thickness_frac=0.018,
+        primary_inner_decay_frac=0.18,
+        primary_inner_eps_frac=0.035,
+        primary_angular_span_deg=170.0,
+        primary_angular_softness=0.60,
+        primary_striation_strength=0.42,
+        primary_striation_freqs=(6.0, 11.0, 17.0),
+        primary_striation_phase_dispersion=1.4,
+        primary_striation_radial_freq=3.0,
+        outer_hoop_intensity=0.040,
+        outer_hoop_center_scale=0.18,
+        outer_hoop_radius_base=0.50,
+        outer_hoop_radius_slope=0.30,
+        outer_hoop_thickness_frac=0.140,
+        outer_hoop_radial_dispersion=0.65,
+        outer_hoop_angular_span_deg=100.0,
+        outer_hoop_angular_softness=0.80,
+        shell_intensity=0.14,
+        shell_radius_frac=0.40,
+        shell_rib_count=14,
+        shell_angular_span_deg=150.0,
+        shell_rib_sharpness=1.15,
+        shell_dispersion=0.50,
+        shell_inner_arc_frac=0.18,
+        shell_min_rho=0.28,
+        curtain_intensity=0.030,
+        curtain_ribbon_count=5,
+        curtain_ribbon_softness=1.6,
+        curtain_radial_fade_rho=0.12,
+        curtain_along_freq=2.0,
+        curtain_angular_span_deg=150.0,
+        curtain_dispersion=0.60,
+        curtain_length_frac=0.95,
+        curtain_min_rho=0.24,
+        barrel_veil_intensity=0.035,
+        barrel_veil_tint_rgb=(1.00, 0.30, 0.12),
+        barrel_veil_radius_frac=0.88,
+        barrel_veil_sigma_radial_frac=0.12,
+        barrel_veil_sigma_angular_deg=40.0,
+        barrel_veil_min_rho=0.32,
+    )
+    return LensProfile(
+        name="vintage_caustic_rainbow",
+        description=(
+            "Classic wide-angle / compact retrofocus: zero starburst and zero "
+            "micro-scatter, 2.5% veiling glare, gentle SA halo, compact violet "
+            "axial orb plus small cyan/green coating ghosts, and a full "
+            "17-wavelength off-axis caustic rainbow engine (razor warm fold "
+            "rim, dappled feathered crescent, gossamer partial outer arc, "
+            "soft ribbed shell, fanning rainbow ribbons, warm barrel veil)."
+        ),
+        optical_center=(0.5, 0.5),
+        highlight_recovery_mode="reconstruct_color",
+        aberrations=AberrationConfig(
+            enabled=True,
+            field_curvature_strength=0.0012,
+            astigmatism_radial=0.0007,
+            astigmatism_tangential=0.0016,
+            coma_strength=0.0014,
+            coma_fan_angle_deg=46.0,
+            oblique_sa_ring=0.18,
+            laca_r_shift=0.0009,
+            laca_b_shift=-0.0008,
+            laca_r_shift3=0.0004,
+            laca_b_shift3=-0.0003,
+            max_kernel_radius_px=23,
+            radial_lut_steps=16,
+        ),
+        glare_halo=GlareHaloConfig(
+            enabled=True,
+            veiling_glare_vgi=0.025,
+            veiling_glare_tint=(1.02, 1.0, 0.97),
+            gsf_sigma_fracs=(0.008, 0.045, 0.22),
+            gsf_weights=(0.30, 0.35, 0.35),
+            uniform_floor_fraction=0.10,
+            sa_halo_strength=0.06,
+            sa_halo_radius_frac=0.010,
+            sa_ring_prominence=0.35,
+            loca_rgb_scale=(1.06, 1.0, 1.12),
+            starburst_strength=0.0,
+            starburst_blades=6,
+            starburst_radius_frac=0.030,
+            starburst_dispersion=0.10,
+            starburst_rotation_deg=12.0,
+            micro_scatter_strength=0.0,
+            micro_scatter_radius_frac=0.020,
+            excess_radiance_boost=0.45,
+        ),
+        ghosts_flares=GhostsFlaresConfig(
+            enabled=True,
+            render_ds_scale=4,
+            source_threshold=0.86,
+            excess_weight=0.85,
+            ghost_paths=ghosts,
+            arc_flares=[],
+            cover_glass_halo_strength=0.012,
+            cover_glass_halo_radius_frac=0.12,
+            directional_wash_strength=0.012,
+            caustic_flares=caustics,
+        ),
+        vignetting=VignettingConfig(
+            enabled=True,
+            cos4_power=2.5,
+            fov_half_angle_deg=27.0,
+            mechanical_v2=0.10,
+            mechanical_v4=0.060,
+            edge_tint_rgb=(1.010, 1.0, 0.995),
+        ),
+    )
+
+
 def _identity_passthrough() -> LensProfile:
     return LensProfile(
         name="identity_passthrough",
@@ -402,6 +569,7 @@ _PRESET_BUILDERS = {
     "vintage_compact_1990s": _vintage_compact_1990s,
     "uncoated_1950s_triplet": _uncoated_1950s_triplet,
     "hazy_night_point_shoot": _hazy_night_point_shoot,
+    "vintage_caustic_rainbow": _vintage_caustic_rainbow,
     "identity_passthrough": _identity_passthrough,
 }
 
@@ -409,7 +577,7 @@ PRESET_NAMES = tuple(_PRESET_BUILDERS.keys())
 
 
 def list_presets() -> list[str]:
-    """Return the four built-in preset names in stable order."""
+    """Return the built-in preset names in stable order."""
 
     return list(PRESET_NAMES)
 

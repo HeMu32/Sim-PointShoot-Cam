@@ -50,7 +50,15 @@ _DEFAULT_CLIP_MARGIN = 0.985
 
 @dataclass
 class LightSource:
-    """One inferred strong light source in full-resolution pixel coordinates."""
+    """One inferred strong light source in full-resolution pixel coordinates.
+
+    ``flare_strength`` is the calibrated physical flare-driving weight in
+    ``[0, 1]``.  It is *not* a raw overexposure measure: a tiny, mild,
+    one-channel specular highlight receives a value below ``0.02``, a moderate
+    indoor lamp sits around ``0.15 .. 0.45`` and a dominant sun / night lamp
+    approaches ``0.65 .. 1.0``.  ``core_3ch_fraction`` records how much of the
+    component is genuinely saturated in all three channels.
+    """
 
     x: float
     y: float
@@ -63,6 +71,8 @@ class LightSource:
     color_rgb: tuple[float, float, float]
     confidence: float
     kind: str
+    flare_strength: float = 0.0
+    core_3ch_fraction: float = 0.0
 
 
 @dataclass
@@ -181,6 +191,20 @@ def _normalise_color(color: Sequence[float] | np.ndarray) -> tuple[float, float,
     return (float(rgb[0]), float(rgb[1]), float(rgb[2]))
 
 
+def _smoothstep(edge0: float, edge1: float, value: float) -> float:
+    """Scalar Hermite smoothstep with a safe degenerate-edge fallback."""
+
+    lo = float(edge0)
+    hi = float(edge1)
+    x = float(value)
+    if not np.isfinite(x):
+        return 0.0
+    if hi <= lo:
+        return 1.0 if x >= hi else 0.0
+    t = float(np.clip((x - lo) / (hi - lo), 0.0, 1.0))
+    return float(t * t * (3.0 - 2.0 * t))
+
+
 def _empty_field(
     height: int,
     width: int,
@@ -226,7 +250,10 @@ class DefaultLightSourceEstimator:
     clip_margin:
         Fraction of the white level used to define the neutral clip ceiling.
     glow_sigma_ds:
-        Gaussian sigma (downsampled pixels) for the surround-glow field.
+        Gaussian sigma (downsampled pixels) for the local surround-glow field.
+    min_flare_strength:
+        Sources whose calibrated ``flare_strength`` is below this value are
+        discarded as trivial noise.
     """
 
     def __init__(
@@ -240,6 +267,7 @@ class DefaultLightSourceEstimator:
         optical_center: tuple[float, float] | None = None,
         clip_margin: float = _DEFAULT_CLIP_MARGIN,
         glow_sigma_ds: float = 8.0,
+        min_flare_strength: float = 0.025,
     ) -> None:
         if int(ds_scale) < 1:
             raise ValueError("ds_scale must be >= 1")
@@ -253,6 +281,8 @@ class DefaultLightSourceEstimator:
             raise ValueError("max_peak_excess must be finite and > 0")
         if not (0.0 < float(clip_margin) <= 1.0):
             raise ValueError("clip_margin must be in (0, 1]")
+        if not (0.0 <= float(min_flare_strength) <= 1.0):
+            raise ValueError("min_flare_strength must be in [0, 1]")
         self.ds_scale = int(ds_scale)
         self.max_sources = int(max_sources)
         self.min_area_ds = int(min_area_ds)
@@ -262,6 +292,7 @@ class DefaultLightSourceEstimator:
         self.optical_center = optical_center
         self.clip_margin = float(clip_margin)
         self.glow_sigma_ds = float(glow_sigma_ds)
+        self.min_flare_strength = float(min_flare_strength)
 
     # -- public API -----------------------------------------------------
 
@@ -312,13 +343,31 @@ class DefaultLightSourceEstimator:
         # ---- candidate mask --------------------------------------------
         candidate = clip_count_ds >= 2
         candidate |= (clip_count_ds >= 1) & (
-            luma_mean_ds >= np.float32(self.luma_threshold * c_min)
+            luma_mean_ds >= np.float32(max(self.luma_threshold, 0.96) * c_min)
         )
-        candidate |= luma_max_ds >= np.float32(1.15 * c_min)
+        candidate |= luma_max_ds >= np.float32(1.35 * c_min)
         if not bool(candidate.any()):
             return _empty_field(height, width, ds, center)
 
-        # ---- surround glow ---------------------------------------------
+        # ---- scene background and broad surround glow ---------------------
+        # ``bg_luma`` is the median scene luminance: bright daylight scenes sit
+        # around 0.1 .. 0.5, while a night sky is far below the clip ceiling.
+        bg_luma = float(max(float(np.median(luma_mean_ds)), 1e-4))
+        broad_sigma = float(
+            np.clip(0.025 * float(min(h_ds, w_ds)), 6.0, 28.0)
+        )
+        glow_broad = ndi.gaussian_filter(
+            luma_mean_ds,
+            sigma=broad_sigma,
+            mode="nearest",
+            truncate=3.0,
+        )
+        glow_broad = np.nan_to_num(
+            glow_broad, nan=0.0, posinf=0.0, neginf=0.0
+        )
+        np.maximum(glow_broad, 0.0, out=glow_broad)
+
+        # ---- local surround glow ---------------------------------------
         valid = clip_count_ds == 0
         glow_den = ndi.gaussian_filter(
             valid.astype(np.float32),
@@ -549,17 +598,94 @@ class DefaultLightSourceEstimator:
             glow_score = 1.0 - np.exp(-glow_level / max(c_min, _EPS))
             steep_score = 1.0 - np.exp(-steepness / max(c_min, _EPS))
             radius_score = 1.0 - np.exp(-((effective_radius_ds / 6.0) ** 2))
-            peak_excess = float(
-                self.max_peak_excess
-                * float(
+
+            # ---- calibrated flare prominence --------------------------------
+            # How much of this component is saturated in *all three* channels.
+            # The fraction is weighted by the local clip excess, so a bright
+            # 3-channel disk dominates a faint one-channel skirt instead of
+            # being diluted by it.  A mild one-channel floor specular still
+            # receives exactly zero.
+            core3_local = clip_count_ds[y0:y1, x0:x1] >= 3
+            clipped_local = clip_count_ds[y0:y1, x0:x1] >= 1
+            clipped_local &= component_local
+            excess_weight = np.maximum(
+                luma_mean_ds[y0:y1, x0:x1] - np.float32(c_min),
+                0.0,
+            )
+            weight_sum = float(
+                (excess_weight * clipped_local.astype(np.float32)).sum()
+            )
+            if weight_sum > _EPS:
+                core_3ch_fraction = float(
                     np.clip(
-                        0.45 * radius_score
-                        + 0.30 * glow_score
-                        + 0.25 * steep_score,
-                        0.03,
+                        float(
+                            (
+                                excess_weight
+                                * (core3_local & component_local).astype(
+                                    np.float32
+                                )
+                            ).sum()
+                        )
+                        / weight_sum,
+                        0.0,
                         1.0,
                     )
                 )
+            else:
+                core_3ch_fraction = float(
+                    np.clip(
+                        float((core3_local & component_local).sum())
+                        / float(max(1, int(clipped_local.sum()))),
+                        0.0,
+                        1.0,
+                    )
+                )
+            glow_broad_val = float(
+                np.mean(glow_broad[y0:y1, x0:x1][component_local])
+            )
+            if not np.isfinite(glow_broad_val):
+                glow_broad_val = 0.0
+            glow_broad_val = max(glow_broad_val, 0.0)
+
+            area_frac = float(local_area_px) / float(
+                max(1.0, float(height) * float(width))
+            )
+            sat_factor = 0.08 + 0.92 * _smoothstep(
+                0.05, 0.55, core_3ch_fraction
+            )
+            area_score = _smoothstep(3.0e-5, 2.5e-3, area_frac)
+            broad_glow_score = _smoothstep(
+                0.08 * c_min, 0.55 * c_min, glow_broad_val
+            )
+            # A compact streetlamp in a night scene stands out by orders of
+            # magnitude against the dark background, while a tiny 50-px distant
+            # speck does not.
+            contrast_ratio = float(
+                (0.5 * c_min + glow_broad_val) / max(bg_luma, 1e-4)
+            )
+            contrast_boost = _smoothstep(
+                15.0, 120.0, contrast_ratio
+            ) * _smoothstep(1.5e-5, 3.0e-4, area_frac)
+            raw_prominence = float(
+                sat_factor
+                * np.clip(
+                    0.55 * area_score
+                    + 0.30 * broad_glow_score
+                    + 0.45 * contrast_boost,
+                    0.0,
+                    1.0,
+                )
+            )
+            flare_strength = float(
+                np.clip(raw_prominence ** 1.35, 0.0, 1.0)
+            )
+            if flare_strength < self.min_flare_strength:
+                continue
+
+            peak_excess = float(
+                self.max_peak_excess
+                * (0.04 + 0.96 * flare_strength)
+                * (0.35 + 0.65 * radius_score)
             )
             estimated_flux = float(
                 peak_excess
@@ -596,6 +722,8 @@ class DefaultLightSourceEstimator:
                     color_rgb=color_rgb,
                     confidence=float(confidence),
                     kind=kind,
+                    flare_strength=float(flare_strength),
+                    core_3ch_fraction=float(core_3ch_fraction),
                 )
             )
 
@@ -714,6 +842,20 @@ class ManualLightSourceEstimator:
                 color_rgb = _normalise_color(source.color_rgb)
                 confidence = float(np.clip(source.confidence, 0.0, 1.0))
                 kind = source.kind
+                flare_strength = float(
+                    np.clip(getattr(source, "flare_strength", 0.0), 0.0, 1.0)
+                )
+                if flare_strength <= 0.0:
+                    flare_strength = float(
+                        np.clip(peak_excess / 25.0, 0.0, 1.0)
+                    )
+                core_3ch_fraction = float(
+                    np.clip(getattr(source, "core_3ch_fraction", 0.0), 0.0, 1.0)
+                )
+                if core_3ch_fraction <= 0.0:
+                    core_3ch_fraction = float(
+                        np.clip(flare_strength, 0.0, 1.0)
+                    )
                 estimated_flux = float(
                     source.estimated_flux
                     if source.estimated_flux > 0
@@ -747,6 +889,12 @@ class ManualLightSourceEstimator:
                 x_px = center[0] + nx * radius_norm
                 y_px = center[1] + ny * radius_norm
                 area_px = float(np.pi * radius_px ** 2)
+                flare_strength = float(
+                    np.clip(peak_excess / 25.0, 0.0, 1.0)
+                )
+                core_3ch_fraction = float(
+                    np.clip(flare_strength, 0.0, 1.0)
+                )
                 estimated_flux = float(
                     peak_excess
                     * area_px
@@ -777,6 +925,8 @@ class ManualLightSourceEstimator:
                     color_rgb=color_rgb,
                     confidence=float(confidence),
                     kind=str(kind),
+                    flare_strength=float(flare_strength),
+                    core_3ch_fraction=float(core_3ch_fraction),
                 )
             )
 
